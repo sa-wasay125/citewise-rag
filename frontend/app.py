@@ -1,7 +1,7 @@
 """
 app.py
 ------
-Streamlit UI for Sourcewise.
+Streamlit UI for Citewise.
 
 A thin client over the FastAPI backend:
   - Sidebar : document library (upload several PDFs, choose which ones a
@@ -32,7 +32,7 @@ import streamlit as st
 # ──────────────────────────────────────────────
 # CONFIG
 # ──────────────────────────────────────────────
-DEFAULT_API_URL = os.getenv("SOURCEWISE_API_URL", "http://127.0.0.1:8000")
+DEFAULT_API_URL = os.getenv("CITEWISE_API_URL", "http://127.0.0.1:8000")
 # Evidence threshold (%) shown in the UI; replaced by the backend's value.
 THRESHOLD_PCT = 45
 REQUEST_TIMEOUT = 180  # seconds — embedding a long PDF can take a while
@@ -57,7 +57,7 @@ GENERAL_QUESTIONS = [
 ]
 
 st.set_page_config(
-    page_title="Sourcewise · Ask your documents",
+    page_title="Citewise · Ask your documents",
     page_icon=str(FAVICON) if FAVICON.exists() else None,
     layout="centered",
     initial_sidebar_state="expanded",
@@ -210,7 +210,7 @@ def render_answer(result: dict):
                    f"{THRESHOLD_PCT}% evidence threshold, so no answer was generated.")
         else:
             why = ("Related sections were found, but none of them actually "
-                   "answer the question, so Sourcewise declined rather than guess.")
+                   "answer the question, so Citewise declined rather than guess.")
         st.html(f"""
         <div class="notice notice-refusal">
           <div class="notice-title">Not stated in the selected documents</div>
@@ -273,8 +273,8 @@ def render_answer(result: dict):
 # SIDEBAR
 # ──────────────────────────────────────────────
 with st.sidebar:
-    st.html('<div class="brand"><span class="mark">S</span>'
-            '<span class="brand-name">Sourcewise</span></div>')
+    st.html('<div class="brand"><span class="mark">C</span>'
+            '<span class="brand-name">Citewise</span></div>')
 
     health = check_health()
     healthy = health is not None
@@ -356,7 +356,7 @@ with st.sidebar:
     <div class="side-section eyebrow">How answers work</div>
     <ol class="how">
       <li>Your question is matched against every passage of the ticked documents.</li>
-      <li>If nothing clears the <b>{THRESHOLD_PCT}%</b> evidence threshold, Sourcewise stops and says so.</li>
+      <li>If nothing clears the <b>{THRESHOLD_PCT}%</b> evidence threshold, Citewise stops and says so.</li>
       <li>Otherwise the model answers <i>only</i> from those passages and cites the document and page of each fact.</li>
     </ol>""")
 
@@ -380,7 +380,7 @@ st.html("""
   <h1>Ask your documents.<br><em>Check every answer.</em></h1>
   <p>Add policies, contracts, quotations or reports, then ask across all of
   them or just one. Every answer cites the document and page it came from,
-  and when the documents don't say, Sourcewise says so instead of guessing.</p>
+  and when the documents don't say, Citewise says so instead of guessing.</p>
 </div>
 """)
 

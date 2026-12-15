@@ -1,7 +1,7 @@
 """
 file_handler.py
 ---------------
-Single configuration authority for Sourcewise.
+Single configuration authority for Citewise.
 
 Every other module imports its settings from here, so this file:
   - resolves PROJECT_ROOT and loads backend/.env explicitly (cwd-independent)

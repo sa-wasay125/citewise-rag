@@ -1,7 +1,7 @@
 """
 main.py
 -------
-Sourcewise FastAPI backend.
+Citewise FastAPI backend.
 
 Endpoints:
   GET    /health                 Health check, settings, library size
@@ -99,7 +99,7 @@ async def lifespan(_app: FastAPI):
 # ──────────────────────────────────────────────
 
 app = FastAPI(
-    title="Sourcewise API",
+    title="Citewise API",
     description="Grounded question answering across your documents, with page-level citations.",
     version=VERSION,
     lifespan=lifespan,

@@ -7,7 +7,7 @@ Must run before any backend module is imported.
 import os
 import tempfile
 
-_tmp = tempfile.mkdtemp(prefix="sourcewise-tests-")
+_tmp = tempfile.mkdtemp(prefix="citewise-tests-")
 os.environ["FAISS_INDEX_DIR"] = os.path.join(_tmp, "index")
 os.environ["UPLOAD_DIR"] = os.path.join(_tmp, "uploads")
 os.environ["SEED_SAMPLES"] = "false"

@@ -1,13 +1,13 @@
-# Sourcewise: API (FastAPI) + UI (Streamlit) in one container.
+# Citewise: API (FastAPI) + UI (Streamlit) in one container.
 # Built for Hugging Face Spaces (free CPU tier), runs anywhere Docker does:
-#   docker build -t sourcewise .
-#   docker run -p 7860:7860 -e GROQ_API_KEY=... sourcewise
+#   docker build -t citewise .
+#   docker run -p 7860:7860 -e GROQ_API_KEY=... citewise
 FROM python:3.10-slim
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     HF_HOME=/home/user/.cache/huggingface \
-    SOURCEWISE_API_URL=http://127.0.0.1:8000
+    CITEWISE_API_URL=http://127.0.0.1:8000
 
 # Spaces run containers as uid 1000
 RUN useradd -m -u 1000 user

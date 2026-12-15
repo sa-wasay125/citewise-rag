@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.png" alt="Sourcewise: ask your documents, check every answer." width="100%">
+  <img src="docs/banner.png" alt="Citewise: ask your documents, check every answer." width="100%">
 </p>
 
 <p align="center">
@@ -25,7 +25,7 @@
 
 Policies, contracts and quotations are long, and the answer to a real question is often spread across several of them. General-purpose chatbots answer confidently from what such documents *usually* say, and you can't tell which parts they made up.
 
-**Sourcewise answers only from your documents, and shows its working.** Build a library of PDFs, then ask across all of them or just the ones you tick. Every answer comes with:
+**Citewise answers only from your documents, and shows its working.** Build a library of PDFs, then ask across all of them or just the ones you tick. Every answer comes with:
 
 - **a citation for every fact**, as `[document, page]`, checked against the retrieved text and corrected if the model got the page wrong,
 - **the exact source passages**, grouped by document, so you can read the wording yourself,
@@ -70,7 +70,7 @@ Policies, contracts and quotations are long, and the answer to a real question i
 ## How it works
 
 <p align="center">
-  <img src="docs/architecture.png" alt="Sourcewise architecture: ingestion into a shared FAISS library, then a two-gate answering pipeline" width="100%">
+  <img src="docs/architecture.png" alt="Citewise architecture: ingestion into a shared FAISS library, then a two-gate answering pipeline" width="100%">
 </p>
 
 **Ingestion.** Each PDF is extracted page by page, cleaned (including re-joining letter-spaced headings such as `S O F T W A R E`), split into 500-character chunks that keep their page number, embedded locally with `BAAI/bge-base-en-v1.5`, and added to **one FAISS index shared by the whole library**. Every vector row is tagged with its document, so a search can be limited to any subset of documents with an ID selector, without one index per document.
@@ -80,7 +80,7 @@ Policies, contracts and quotations are long, and the answer to a real question i
 | Step | What happens | Where |
 |---|---|---|
 | **Retrieve** | The question is embedded once and searched **per document** (top 5 each), so a 27-page policy can't crowd a 2-page agreement out of the results. | `retriever.py` |
-| **Gate 1 · evidence** | If no passage reaches the 45% cosine-similarity threshold, Sourcewise refuses with **no LLM call**: it costs nothing and can't hallucinate. | `retriever.py` |
+| **Gate 1 · evidence** | If no passage reaches the 45% cosine-similarity threshold, Citewise refuses with **no LLM call**: it costs nothing and can't hallucinate. | `retriever.py` |
 | **Select documents** | If the question names documents (*"the travel policy"*), only those are used. Otherwise a document joins the answer only if its best passage is within 10 points of the overall best, so a question about one document isn't padded with loosely related text from the others. | `retriever.py` |
 | **Expand** | For weaker matches (< 70%), the LLM rewrites the question into four searches in document vocabulary (*"scope of cover"*, *"benefits payable"*). This finds the sections that answer broad questions. The rewrites only steer the search. | `answer_engine.py` |
 | **Answer** | Up to 12 passages, interleaved fairly across documents and labelled `[Document N \| Page P]`, go to the LLM with strict rules: excerpts only, keep documents apart, cite every fact. | `answer_engine.py` |
@@ -110,11 +110,11 @@ End-to-end through the API, on one mixed library of **five documents**: the thre
 **You'll need** Python 3.10 and a free [Groq API key](https://console.groq.com/keys).
 
 ```bash
-git clone https://github.com/sa-wasay125/policy-iq.git
-cd policy-iq
+git clone https://github.com/sa-wasay125/citewise-rag.git
+cd citewise-rag
 
-conda create -n sourcewise python=3.10 -y
-conda activate sourcewise
+conda create -n citewise python=3.10 -y
+conda activate citewise
 pip install -r requirements.txt
 ```
 
@@ -149,24 +149,24 @@ The repository includes a `Dockerfile` that runs the API and the UI in one conta
 3. Copy the app into the Space's repository and push. `deploy/README_SPACE.md` becomes the Space's `README.md`, which holds its metadata:
 
 ```bash
-git clone https://huggingface.co/spaces/<your-username>/sourcewise space
+git clone https://huggingface.co/spaces/<your-username>/citewise space
 mkdir -p space/docs
 cp -r backend frontend deploy .streamlit Dockerfile .dockerignore requirements.txt space/
 cp -r docs/samples space/docs/
 cp deploy/README_SPACE.md space/README.md
-cd space && git add -A && git commit -m "Deploy Sourcewise" && git push
+cd space && git add -A && git commit -m "Deploy Citewise" && git push
 ```
 
-The first build takes about 10 minutes. The app then lives at `https://<your-username>-sourcewise.hf.space`.
+The first build takes about 10 minutes. The app then lives at `https://<your-username>-citewise.hf.space`.
 
 Run the same image anywhere with Docker:
 
 ```bash
-docker build -t sourcewise .
-docker run -p 7860:7860 -e GROQ_API_KEY=your-key sourcewise
+docker build -t citewise .
+docker run -p 7860:7860 -e GROQ_API_KEY=your-key citewise
 ```
 
-**Staying inside the free quota.** Groq's free tier allows about 100 requests per day per model, so Sourcewise:
+**Staying inside the free quota.** Groq's free tier allows about 100 requests per day per model, so Citewise:
 - answers repeated questions on unchanged documents from a cache (visitors tend to click the same suggestions),
 - skips query expansion when the question already matches strongly,
 - falls back to the next model in `GROQ_FALLBACK_MODELS` when one model's quota runs out,
@@ -268,7 +268,7 @@ Set in `backend/.env` (or as environment variables / Space secrets). Relative pa
 | `SEED_SAMPLES` | `true` | Index `docs/samples/*.pdf` on startup. |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `500` / `50` | Chunking, in characters. |
 | `UPLOAD_DIR` / `FAISS_INDEX_DIR` | `data/uploads` / `data/faiss_index` | Storage locations. |
-| `SOURCEWISE_API_URL` | `http://127.0.0.1:8000` | Backend URL used by the UI. |
+| `CITEWISE_API_URL` | `http://127.0.0.1:8000` | Backend URL used by the UI. |
 </details>
 
 ---

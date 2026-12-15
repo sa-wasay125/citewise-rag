@@ -1,7 +1,7 @@
 """
 tests/test_integration.py
 -------------------------
-Integration and edge-case tests for the Sourcewise API.
+Integration and edge-case tests for the Citewise API.
 
 Runs the real FastAPI app in-process via TestClient over the full RAG
 pipeline (PDF -> chunks -> embeddings -> FAISS library -> retrieve -> LLM),

@@ -1,7 +1,7 @@
 """
 answer_engine.py
 ----------------
-Answer-generation stage of the Sourcewise RAG pipeline, with a two-layer
+Answer-generation stage of the Citewise RAG pipeline, with a two-layer
 hallucination gate:
 
   Layer 1 — retrieval gate: if no passage scores at or above
@@ -54,7 +54,7 @@ Return only the queries, one per line, with no numbering or extra text.
 
 Question: {question}"""
 
-ANSWER_PROMPT = """You are Sourcewise. You answer questions using ONLY the document excerpts below. The excerpts may come from one or several documents; each is labelled with its document number and page.
+ANSWER_PROMPT = """You are Citewise. You answer questions using ONLY the document excerpts below. The excerpts may come from one or several documents; each is labelled with its document number and page.
 
 RULES
 1. Use only facts stated in the excerpts. Never add anything from your own knowledge, and never guess.

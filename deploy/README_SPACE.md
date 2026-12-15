@@ -1,5 +1,5 @@
 ---
-title: Sourcewise
+title: Citewise
 emoji: 📑
 colorFrom: green
 colorTo: gray
@@ -9,9 +9,9 @@ pinned: false
 short_description: Ask questions across your PDFs, with page-cited answers
 ---
 
-# Sourcewise
+# Citewise
 
 Grounded Q&A across multiple PDFs. Every answer cites the document and page
 it came from, and the app refuses when the documents don't contain the answer.
 
-Source code: https://github.com/sa-wasay125/policy-iq
+Source code: https://github.com/sa-wasay125/citewise-rag
