@@ -37,7 +37,7 @@ def load_pdf(file_path: str) -> List[Dict[str, Any]]:
         {
             "page_number": 1,
             "text": "raw text from page 1...",
-            "source": "sample_policy.pdf"
+            "source": "health_insurance_policy.pdf"
         },
         ...
     ]
@@ -120,7 +120,7 @@ def chunk_documents(pages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     Each chunk carries full metadata:
     {
         "text": "chunk content...",
-        "source": "sample_policy.pdf",
+        "source": "health_insurance_policy.pdf",
         "page_number": 3,
         "chunk_index": 12,      ← global index across all chunks
         "chunk_on_page": 2      ← which chunk on that page (1-indexed)
@@ -192,8 +192,8 @@ if __name__ == "__main__":
     # Change this path to your actual sample PDF
     TEST_PDF = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-        "docs",
-        "sample_policy.pdf"
+        "docs", "samples",
+        "health_insurance_policy.pdf"
     )
 
     chunks = process_pdf(TEST_PDF)

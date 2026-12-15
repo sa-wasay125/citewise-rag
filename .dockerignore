@@ -1,0 +1,9 @@
+.git
+.env
+backend/.env
+data/
+**/__pycache__
+*.pyc
+.pytest_cache
+docs/screenshots
+docs/*.png

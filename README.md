@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/banner.png" alt="PolicyIQ: read the fine print, faster." width="100%">
+  <img src="docs/banner.png" alt="Sourcewise: ask your documents, check every answer." width="100%">
 </p>
 
 <p align="center">
@@ -8,65 +8,100 @@
   <img src="https://img.shields.io/badge/Streamlit-1.38-1F5C4A?style=flat-square&logo=streamlit&logoColor=white" alt="Streamlit">
   <img src="https://img.shields.io/badge/vector_store-FAISS-1F5C4A?style=flat-square" alt="FAISS">
   <img src="https://img.shields.io/badge/LLM-Groq-1F5C4A?style=flat-square" alt="Groq">
-  <img src="https://img.shields.io/badge/tests-22_passing-1F5C4A?style=flat-square&logo=pytest&logoColor=white" alt="22 tests passing">
+  <img src="https://img.shields.io/badge/tests-43_passing-1F5C4A?style=flat-square&logo=pytest&logoColor=white" alt="43 tests passing">
+  <img src="https://img.shields.io/badge/docker-ready-1F5C4A?style=flat-square&logo=docker&logoColor=white" alt="Docker ready">
 </p>
 
 <p align="center">
   <a href="#how-it-works">How it works</a> &nbsp;·&nbsp;
+  <a href="#evaluation">Evaluation</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
+  <a href="#deploy-for-free">Deploy for free</a> &nbsp;·&nbsp;
   <a href="#api">API</a> &nbsp;·&nbsp;
-  <a href="#testing">Testing</a> &nbsp;·&nbsp;
-  <a href="#design-decisions">Design decisions</a>
+  <a href="#engineering-decisions">Engineering decisions</a>
 </p>
 
 ---
 
-Insurance policies are long, dense and full of definitions that change the meaning of everything around them. General-purpose chatbots answer policy questions confidently, and often wrongly, because they fill gaps from what policies *usually* say.
+Policies, contracts and quotations are long, and the answer to a real question is often spread across several of them. General-purpose chatbots answer confidently from what such documents *usually* say, and you can't tell which parts they made up.
 
-**PolicyIQ only answers from the document you give it.** Upload a policy PDF (or a contract, or a quotation), ask in plain English, broad or specific, and every answer comes with:
+**Sourcewise answers only from your documents, and shows its working.** Build a library of PDFs, then ask across all of them or just the ones you tick. Every answer comes with:
 
-- **the page numbers** it was drawn from,
-- **the exact source passages**, so you can check the wording yourself,
-- **a retrieval-match score**, shown against the evidence threshold,
-- and **a refusal** when the policy doesn't cover the question.
+- **a citation for every fact**, as `[document, page]`, checked against the retrieved text and corrected if the model got the page wrong,
+- **the exact source passages**, grouped by document, so you can read the wording yourself,
+- **a retrieval-match score** shown against the evidence threshold,
+- and **a refusal** when the documents don't contain the answer, instead of a guess.
 
 <br>
 
 <p align="center">
-  <img src="docs/screenshots/answer.png" alt="A broad question answered as a structured, cited overview" width="100%">
+  <img src="docs/screenshots/answer.png" alt="A question answered across two policies, each fact cited by document and page" width="100%">
 </p>
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <img src="docs/screenshots/sources.png" alt="A specific question with its source passage expanded">
-      <p align="center"><sub><b>Every claim is traceable.</b> Specific questions get exact figures, with only the passages from the cited pages attached.</sub></p>
+      <img src="docs/screenshots/sources.png" alt="A comparison across two documents with the supporting passages expanded">
+      <p align="center"><sub><b>Compare documents, then check.</b> Two policies compared in one answer. The sources show only the passages the answer actually used.</sub></p>
     </td>
     <td width="50%" valign="top">
       <img src="docs/screenshots/refusal.png" alt="An off-topic question being refused">
-      <p align="center"><sub><b>It knows when to stop.</b> An off-topic question scores 37%, below the 45% threshold, so the LLM is never called.</sub></p>
+      <p align="center"><sub><b>It knows when to stop.</b> An off-topic question scores 37%, below the 45% threshold, so no LLM is called.</sub></p>
     </td>
   </tr>
 </table>
 
 ---
 
+## What it does
+
+| | |
+|---|---|
+| **A document library** | Upload several PDFs (policies, contracts, quotations, reports, CVs). Three sample documents are built in. Tick which ones a question should search. |
+| **Cross-document answers** | *"How do I make a claim under each policy?"* gets one answer per document, kept apart and each fact cited. Comparisons can come back as a table. |
+| **Scoped questions** | Name a document (*"in the travel policy…"*) or tick only that one, and nothing else is searched. |
+| **Verified citations** | Each `[document, page]` is checked against the passages it claims to come from. A wrong page number is corrected and the answer says so. |
+| **Honest refusals** | Two independent gates stop answers that the documents don't support. |
+| **Private by default** | Each browser session gets its own workspace. Uploads are invisible to other visitors, and removing a document deletes the file. |
+| **Built for a free tier** | Answer cache, automatic model fallback and selective query expansion keep it running on Groq's free quota. |
+
+---
+
 ## How it works
 
-PolicyIQ is a retrieval-augmented generation (RAG) pipeline with **two independent gates** between a question and an answer, and a query-expansion step between them so broad questions get complete answers.
-
 <p align="center">
-  <img src="docs/architecture.png" alt="PolicyIQ architecture: ingestion pipeline and two-gate answering pipeline" width="100%">
+  <img src="docs/architecture.png" alt="Sourcewise architecture: ingestion into a shared FAISS library, then a two-gate answering pipeline" width="100%">
 </p>
 
-| | Gate | What it catches |
+**Ingestion.** Each PDF is extracted page by page, cleaned (including re-joining letter-spaced headings such as `S O F T W A R E`), split into 500-character chunks that keep their page number, embedded locally with `BAAI/bge-base-en-v1.5`, and added to **one FAISS index shared by the whole library**. Every vector row is tagged with its document, so a search can be limited to any subset of documents with an ID selector, without one index per document.
+
+**Answering** a question over the ticked documents:
+
+| Step | What happens | Where |
 |---|---|---|
-| **1** | **Retrieval confidence** (`retriever.py`) | Questions the document has nothing to say about. If no passage reaches the cosine-similarity threshold, the request stops before any LLM call, which costs nothing and can't hallucinate. |
-| **2** | **LLM self-check** (`answer_engine.py`) | Questions where related passages exist but don't actually contain the answer. The prompt allows answers only from the supplied context, with one exact refusal sentence otherwise. That refusal is detected and the response is marked `found: false`, with no sources attached. |
+| **Retrieve** | The question is embedded once and searched **per document** (top 5 each), so a 27-page policy can't crowd a 2-page agreement out of the results. | `retriever.py` |
+| **Gate 1 · evidence** | If no passage reaches the 45% cosine-similarity threshold, Sourcewise refuses with **no LLM call**: it costs nothing and can't hallucinate. | `retriever.py` |
+| **Select documents** | If the question names documents (*"the travel policy"*), only those are used. Otherwise a document joins the answer only if its best passage is within 10 points of the overall best, so a question about one document isn't padded with loosely related text from the others. | `retriever.py` |
+| **Expand** | For weaker matches (< 70%), the LLM rewrites the question into four searches in document vocabulary (*"scope of cover"*, *"benefits payable"*). This finds the sections that answer broad questions. The rewrites only steer the search. | `answer_engine.py` |
+| **Answer** | Up to 12 passages, interleaved fairly across documents and labelled `[Document N \| Page P]`, go to the LLM with strict rules: excerpts only, keep documents apart, cite every fact. | `answer_engine.py` |
+| **Gate 2 · check** | If the model declines (related text was found, but it doesn't answer the question), the response is marked `found: false` with no sources. | `answer_engine.py` |
+| **Verify** | Each citation is checked against the claim it follows. Sources are cut down to the passages whose wording the answer actually uses. | `answer_engine.py` |
 
-**Broad questions.** A question like *"what is covered?"* matches vaguely related text, so the passage that answers it (say, the *Scope of Cover* section) may not rank in the top five. Once Gate 1 passes, the LLM rewrites the question into four searches in the document's own vocabulary (*"scope of cover"*, *"benefits payable"*, …). Their results are merged, keeping only passages that clear the threshold, and up to 10 reach the model, which is told to give a structured overview. The rewrites only steer the search; the answer is still written solely from document text.
+---
 
-Each passage sent to the model is tagged `[Source: file | Page: N | Relevance: X%]`. The answer cites pages as `(Page N)`, and the sources returned are the passages from exactly those pages.
+## Evaluation
+
+End-to-end through the API, on one mixed library of **five documents**: the three bundled samples plus two real documents of the author's (a software quotation and a CV, not included in the repo). Every question searched the whole library unless a scope is given.
+
+| Category | Example | Result |
+|---|---|---|
+| Single-document facts | *"What is the emergency dental treatment limit?"* → travel policy only | **8 / 8** answered from the right document |
+| Broad questions | *"Summarise the services agreement"* | **3 / 3** answered as a cited overview |
+| Cross-document | *"Compare how the travel policy and the services agreement can be cancelled"* | **3 / 3** cited exactly the documents involved |
+| Scoped search | grace period asked of the travel policy + agreement only (only the health policy has one) | **2 / 2** correct, incl. a correct refusal |
+| Off-topic | *"Who is the CEO of Apple?"*, *"What is the price of bitcoin today?"* | **4 / 4** refused |
+
+**20 / 20 as expected**, both with the main model (`qwen3.8-27b`) and in a second run answered entirely by the fallback (`gpt-oss-120b`, after the main model's daily quota ran out). A pass requires the right `found` value *and* the exact set of cited documents. Off-topic questions scored 37–50%; all but one stopped at Gate 1 without an LLM call, and the remaining one was refused by Gate 2. A spot check of every numeric citation in two long answers against the PDFs found no wrong pages.
 
 ---
 
@@ -78,8 +113,8 @@ Each passage sent to the model is tagged `[Source: file | Page: N | Relevance: X
 git clone https://github.com/sa-wasay125/policy-iq.git
 cd policy-iq
 
-conda create -n policyiq python=3.10 -y
-conda activate policyiq
+conda create -n sourcewise python=3.10 -y
+conda activate sourcewise
 pip install -r requirements.txt
 ```
 
@@ -87,8 +122,6 @@ Create `backend/.env`:
 
 ```ini
 GROQ_API_KEY=your-groq-api-key
-GROQ_MODEL=qwen/qwen3.8-27b
-CONFIDENCE_THRESHOLD=0.45
 ```
 
 Run the API and the UI in two terminals, both from the project root:
@@ -101,28 +134,64 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 streamlit run frontend/app.py
 ```
 
-Open **http://localhost:8501**, upload `docs/sample_policy.pdf` (a 27-page health insurance policy) from the sidebar, and try one of the suggested questions.
+Open **http://localhost:8501**. The three sample documents are indexed on first start (about a minute). Try a suggested question, or add your own PDFs from the sidebar.
 
-> The embedding model (`BAAI/bge-base-en-v1.5`, ~440 MB) downloads on first start and runs locally after that. Only query expansion and answer writing call an external API.
+> The embedding model (~440 MB) downloads on first start and runs locally after that. Only query expansion and answer writing call an external API, and they send only the question and the retrieved passages, never whole documents.
+
+---
+
+## Deploy for free
+
+The repository includes a `Dockerfile` that runs the API and the UI in one container, with the embedding model built into the image. **Hugging Face Spaces** runs it on its free CPU tier (2 vCPU, 16 GB RAM):
+
+1. Create a Space at [huggingface.co/new-space](https://huggingface.co/new-space) and choose **Docker → Blank**.
+2. In the Space's **Settings → Variables and secrets**, add the secret `GROQ_API_KEY`.
+3. Copy the app into the Space's repository and push. `deploy/README_SPACE.md` becomes the Space's `README.md`, which holds its metadata:
+
+```bash
+git clone https://huggingface.co/spaces/<your-username>/sourcewise space
+mkdir -p space/docs
+cp -r backend frontend deploy .streamlit Dockerfile .dockerignore requirements.txt space/
+cp -r docs/samples space/docs/
+cp deploy/README_SPACE.md space/README.md
+cd space && git add -A && git commit -m "Deploy Sourcewise" && git push
+```
+
+The first build takes about 10 minutes. The app then lives at `https://<your-username>-sourcewise.hf.space`.
+
+Run the same image anywhere with Docker:
+
+```bash
+docker build -t sourcewise .
+docker run -p 7860:7860 -e GROQ_API_KEY=your-key sourcewise
+```
+
+**Staying inside the free quota.** Groq's free tier allows about 100 requests per day per model, so Sourcewise:
+- answers repeated questions on unchanged documents from a cache (visitors tend to click the same suggestions),
+- skips query expansion when the question already matches strongly,
+- falls back to the next model in `GROQ_FALLBACK_MODELS` when one model's quota runs out,
+- shows which model wrote each answer.
 
 ---
 
 ## API
 
-Interactive docs are served at **http://127.0.0.1:8000/docs**.
+Interactive docs are served at **http://127.0.0.1:8000/docs**. Send an `X-Workspace` header to keep a private library; without it you share the `default` workspace.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| `GET` | `/health` | Liveness check |
-| `POST` | `/upload` | Index a PDF (multipart `file`). Replaces the previous document. |
-| `POST` | `/query` | Ask a question: `{"question": "..."}` |
+| `GET` | `/health` | Status, threshold, models, library size |
+| `GET` | `/documents` | Your documents and the shared samples |
+| `POST` | `/documents` | Add a PDF (multipart `file`). The same name replaces the old copy. |
+| `DELETE` | `/documents/{id}` | Remove one of your documents and its file |
+| `POST` | `/query` | `{"question": "...", "document_ids": [...]}`. Omit `document_ids` to search everything. |
 
 ```bash
-curl -X POST http://127.0.0.1:8000/upload -F "file=@docs/sample_policy.pdf"
+curl -X POST http://127.0.0.1:8000/documents -H "X-Workspace: me" -F "file=@contract.pdf"
 
-curl -X POST http://127.0.0.1:8000/query \
+curl -X POST http://127.0.0.1:8000/query -H "X-Workspace: me" \
      -H "Content-Type: application/json" \
-     -d '{"question": "What is the grace period for premium payment?"}'
+     -d '{"question": "How do I make a claim under each policy, and by when?"}'
 ```
 
 <details>
@@ -130,23 +199,38 @@ curl -X POST http://127.0.0.1:8000/query \
 
 ```json
 {
-  "question": "What is the grace period for premium payment?",
-  "answer": "The grace period is the specified period of 15 days immediately following the premium due date, during which a payment can be made to renew or continue a Policy in force without loss of continuity benefits ... (Page 3).",
+  "question": "Which of the two insurance policies covers ambulance or evacuation costs, and up to what amount?",
+  "answer": "- **travel_insurance_policy**: emergency medical evacuation and repatriation up to **USD 250,000** per insured person [travel_insurance_policy, p. 1].\n- **health_insurance_policy**: ambulance expenses up to **INR 1,500** (1% of the Sum Insured per policy period) [health_insurance_policy, p. 7].",
   "found": true,
-  "confidence_pct": 78,
+  "confidence_pct": 60,
   "sources": [
     {
-      "page": 3,
-      "source": "sample_policy.pdf",
-      "relevance_pct": 78,
-      "excerpt": "\"Grace Period\" means the specified period of 15 days immediately following the premium due date ..."
+      "document_id": "b807137202",
+      "source": "travel_insurance_policy.pdf",
+      "page": 1,
+      "relevance_pct": 69,
+      "excerpt": "3. Schedule of benefits … Emergency medical evacuation and repatriation USD 250,000 …"
+    },
+    {
+      "document_id": "d8be55b219",
+      "source": "health_insurance_policy.pdf",
+      "page": 7,
+      "relevance_pct": 67,
+      "excerpt": "… 8. Ambulance Expenses: 1% of Sum Insured per Policy period up to a maximum of INR 1500 …"
     }
   ],
+  "documents": [
+    {"id": "b807137202", "filename": "travel_insurance_policy.pdf"},
+    {"id": "d8be55b219", "filename": "health_insurance_policy.pdf"}
+  ],
+  "model": "qwen/qwen3.8-27b",
+  "cached": false,
+  "citations_corrected": 0,
   "error": null
 }
 ```
 
-For a refused question, `found` is `false`, `answer` is *"This information was not found in the document."* and `sources` is empty.
+For a refused question, `found` is `false`, `answer` is *"This information was not found in the selected documents."* and `sources` is empty.
 </details>
 
 <details>
@@ -154,45 +238,38 @@ For a refused question, `found` is `false`, `answer` is *"This information was n
 
 | Case | Status |
 |---|---|
-| Non-PDF, empty or > 50 MB upload | `400` |
+| Non-PDF, empty or oversized upload (> `MAX_UPLOAD_MB`) | `400` |
+| Library full (`MAX_DOCS_PER_WORKSPACE`) | `400` |
 | PDF with no extractable text (scanned / image-only) | `422` |
-| Empty or whitespace-only question | `400` |
-| Question longer than 500 characters | `400` |
-| Missing `question` field | `422` |
+| Empty, whitespace-only or > 500-character question | `400` |
+| Unknown `document_ids`, or deleting someone else's document | `404` |
+| Deleting a sample document | `403` |
+| Malformed `X-Workspace` header | `400` |
 </details>
 
 <details>
 <summary><b>All configuration options</b></summary>
 
-Set in `backend/.env`. Relative paths resolve against the project root, so the launch directory doesn't matter.
+Set in `backend/.env` (or as environment variables / Space secrets). Relative paths resolve against the project root.
 
 | Variable | Default | Description |
 |---|---|---|
-| `GROQ_API_KEY` | (required) | The API refuses to start without it. |
-| `GROQ_MODEL` | `qwen/qwen3.8-27b` | Any Groq chat model. Change it here if Groq retires one. |
+| `GROQ_API_KEY` | (required for answers) | Without it the app still starts, indexes and refuses off-topic questions; answers report an error. |
+| `GROQ_MODEL` | `qwen/qwen3.8-27b` | Main answering model. |
+| `GROQ_FALLBACK_MODELS` | `openai/gpt-oss-120b,openai/gpt-oss-20b` | Tried in order when the main model is rate-limited. |
 | `CONFIDENCE_THRESHOLD` | `0.45` | Minimum cosine similarity for a passage to count as evidence (Gate 1). Calibrated for the default embedding model. |
-| `EMBEDDING_MODEL` | `BAAI/bge-base-en-v1.5` | Any sentence-transformers model. Re-calibrate the threshold (and re-upload) if you change it. |
-| `TOP_K` | `5` | Passages retrieved per search query. |
-| `MAX_CONTEXT_CHUNKS` | `10` | Passages sent to the LLM after query expansion. |
+| `EMBEDDING_MODEL` | `BAAI/bge-base-en-v1.5` | Any sentence-transformers model. Re-calibrate the threshold if you change it. |
+| `TOP_K` | `5` | Passages retrieved per document per search. |
+| `MAX_CONTEXT_CHUNKS` | `12` | Passages sent to the LLM. |
+| `DOC_MARGIN` | `0.10` | How close to the best match a document must be to join an answer. |
+| `EXPAND_BELOW` | `0.70` | Query expansion runs only when the best match is below this. |
+| `ANSWER_CACHE_SIZE` | `256` | Cached answers (0 disables). |
+| `MAX_UPLOAD_MB` / `MAX_DOCS_PER_WORKSPACE` | `20` / `10` | Limits that protect a public deployment. |
+| `SEED_SAMPLES` | `true` | Index `docs/samples/*.pdf` on startup. |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `500` / `50` | Chunking, in characters. |
 | `UPLOAD_DIR` / `FAISS_INDEX_DIR` | `data/uploads` / `data/faiss_index` | Storage locations. |
-| `POLICYIQ_API_URL` | `http://127.0.0.1:8000` | Backend URL used by the UI (also editable in its sidebar). |
-
-Settings are read at import time, so restart uvicorn after changing them.
+| `SOURCEWISE_API_URL` | `http://127.0.0.1:8000` | Backend URL used by the UI. |
 </details>
-
----
-
-## Evaluation
-
-End-to-end through the API, on two very different documents: the bundled 27-page health policy and a 2-page software quotation.
-
-| Document | Broad questions | Specific questions | Off-topic questions |
-|---|---|---|---|
-| Health insurance policy (27 pp.) | 6 / 6 answered | 4 / 4 answered | 4 / 4 refused |
-| Software quotation (2 pp.) | 5 / 5 answered | 4 / 4 answered | 4 / 4 refused |
-
-**27 / 27 as expected.** Broad questions included *"what is covered"*, *"Summarise this policy"*, *"What are the waiting periods?"* and *"How do I make a claim?"*. Off-topic ones included *"Who is the CEO of Apple?"*, *"What is the price of bitcoin today?"* and *"Is mental illness covered?"* asked of the quotation. Every refusal happened at Gate 1, with no LLM call.
 
 ---
 
@@ -202,78 +279,80 @@ End-to-end through the API, on two very different documents: the bundled 27-page
 pytest -v
 ```
 
-22 tests. The integration tests run the real FastAPI app in-process against the real pipeline, with no mocks on the retrieval path; unit tests cover text cleaning, refusal detection and citation parsing:
+43 tests, run against a **temporary library** (see `tests/conftest.py`), so they never touch your own documents.
 
 | Area | Covered |
 |---|---|
-| Upload | non-PDF, empty, oversized and text-less PDFs are rejected; the sample policy indexes end-to-end |
-| Query validation | empty, whitespace, too long, missing field |
+| Library | upload, list, replace by name, delete (file removed from disk), shared read-only samples, workspace isolation, index rebuild after removal |
+| Upload validation | non-PDF, empty, oversized and text-less PDFs; malformed workspace ids |
+| Query validation | empty, whitespace, too long, missing field, unknown document ids |
 | Hallucination gate | an off-topic question is refused with no sources |
-| Broad questions | "What are the main exclusions?" is answered with sources, not refused |
-| Grounding | a policy question clears the threshold and cites pages |
-| Contract | response schema |
+| Multi-document | the right document is cited; scope limits the search; a cross-document question cites both policies |
+| Citations | parsing every citation style, readable rewriting, wrong-page correction, supporting-passage selection |
+| Robustness | answer cache, model-output normalisation, named-document detection, store persistence |
 
-Assertions that depend on the LLM are skipped, not failed, if Groq is unreachable or the key is invalid, so the retrieval pipeline is always verified. The suite runs in about a minute.
+Tests that depend on the LLM are skipped, not failed, if Groq is unreachable, so the retrieval pipeline is always verified.
 
 ---
 
 ## Project structure
 
 ```
-policy-iq/
 ├── backend/
-│   ├── main.py              FastAPI app: /health, /upload, /query
+│   ├── main.py              FastAPI app: library + query endpoints, workspaces, sample seeding
+│   ├── store.py             Document library: one FAISS index, per-document search, add/remove
 │   ├── rag_pipeline.py      PDF → clean text → chunks with page metadata
-│   ├── embedder.py          Local BGE embeddings, FAISS build / save / load / search
-│   ├── retriever.py         Gate 1, multi-query context merge, sources
-│   ├── answer_engine.py     Query expansion, grounded prompt, Gate 2
-│   └── utils/file_handler.py   Single config authority (.env, paths, settings)
+│   ├── embedder.py          Local BGE embeddings, document ingestion
+│   ├── retriever.py         Per-document retrieval, Gate 1, document selection, context
+│   ├── answer_engine.py     Expansion, grounded prompt, Gate 2, citation checks, cache, fallback
+│   └── utils/file_handler.py   Single config authority (.env, paths, limits)
 ├── frontend/
-│   ├── app.py               Streamlit UI
-│   ├── style.css            UI styling
-│   └── assets/favicon.png
-├── .streamlit/config.toml   UI theme
-├── tests/                   Integration + unit tests
-└── docs/                    Sample policy, banner, screenshots
+│   ├── app.py               Streamlit UI: library sidebar, scoped Q&A
+│   └── style.css            UI styling
+├── docs/samples/            Three sample PDFs (two are fictional specimens)
+├── deploy/                  Container start script, Hugging Face Space metadata
+├── Dockerfile               API + UI in one image
+└── tests/                   Integration + unit tests
 ```
 
 ---
 
-## Design decisions
+## Engineering decisions
 
-**An embedding model chosen by measurement.** The first version used `all-MiniLM-L6-v2`. On a real quotation PDF it scored the in-scope question *"what is covered"* at 19%, *lower* than the off-topic *"Who is the CEO of Apple?"* scored on the sample policy (24%), so no threshold could separate them. `bge-base-en-v1.5`, a retrieval-trained model used with its query instruction, puts every in-scope question tested at ≥ 46% and every off-topic one at ≤ 43%, hence the 0.45 threshold. It runs locally, so embedding costs nothing and has no rate limits.
+**One index, filtered search.** A FAISS index per document would need many indexes loaded and merged scores. Instead every vector row is tagged with its document and searched through an `IDSelectorBatch`. The index stays exact (`IndexFlatIP` over normalised vectors, so scores are true cosine similarities), and removing a document rebuilds it from the stored vectors in milliseconds, with nothing re-embedded.
 
-**Exact search over approximate.** A single policy is a few hundred chunks, so `IndexFlatIP` brute force is exact and still instant. Vectors are L2-normalised, so the inner product is cosine similarity and the scores are meaningful as percentages.
+**Fairness across documents.** Retrieving the global top-K let the 261-chunk health policy fill every slot. Retrieval is now per document, and the context is interleaved round-robin, so comparisons see both sides.
 
-**Refuse cheaply, then refuse carefully.** Gate 1 is a single number comparison on the user's own question and handles clearly irrelevant questions without any LLM call. Query expansion never influences it. Gate 2 handles the subtler case where retrieval finds related text that doesn't contain the answer. It counts only a genuine refusal, so a good partial answer that notes a missing detail isn't thrown away.
+**An embedding model chosen by measurement.** The first version used `all-MiniLM-L6-v2`. On a real quotation it scored the in-scope *"what is covered"* at 19%, *lower* than the off-topic *"Who is the CEO of Apple?"* scored on the sample policy (24%), so no threshold could separate them. `bge-base-en-v1.5` with its query instruction puts relevant questions at ≥ 46% and off-topic ones mostly below 45%, and Gate 2 catches the rest.
 
-**Answer broad questions instead of refusing them.** Users rarely ask clause-precise questions. Query expansion, a larger merged context and a prompt that asks for a structured overview turn *"what is covered?"* into a cited summary rather than a refusal, and the model must say when the excerpts may not show the full picture.
+**Don't trust the model's page numbers.** In testing, a fallback model cited the right fact with the wrong page. Each citation is now checked against the claim before it. Passages are scored on the words they share with that claim, weighted by squared inverse frequency, so specific terms like *"ambulance"* or *"1,500"* count and boilerplate like *"policy"* or *"insured"* barely does. A clearly better-supported page replaces the cited one, and the same scoring trims the source list to the passages actually used.
 
-**Page numbers are carried, not inferred.** Chunking happens per page, so every chunk keeps its page number through embedding, search and prompting. Citations come from metadata, not from the model's memory.
+**Refuse cheaply, then refuse carefully.** Gate 1 is a single comparison on the user's own question, never on the LLM's rewrites. Gate 2 counts only a genuine refusal, so a good partial answer that notes a missing detail isn't thrown away.
 
-**One config authority.** `file_handler.py` loads `backend/.env` explicitly, resolves every path to an absolute one and repairs a broken `SSL_CERT_FILE` (a conda-on-Windows quirk). The app behaves the same whichever directory it's launched from.
+**Designed for a free quota.** The free tier allows about 100 requests per day per model. That limit shaped the caching, the selective expansion and the model fallback. The UI shows which model answered and whether the answer was cached.
+
+**Workspaces instead of accounts.** A public demo needs isolation but not logins. The UI keeps a random workspace id in the URL, uploads live under that id, and sample documents are shared and read-only.
 
 ---
 
 ## Limitations and roadmap
 
-- [ ] **Multiple documents.** Each upload currently replaces the index. Next step: per-document collections with filtering.
-- [ ] **Scanned PDFs.** These are rejected today. Add OCR (Tesseract) at ingestion.
-- [ ] **Stricter Gate 2.** Replace phrase-matching refusal detection with structured output or an NLI faithfulness check per claim.
-- [ ] **Better PDF extraction.** PyPDF sometimes splits words (`"c ommencement"`); a layout-aware extractor would improve retrieval on such files.
+- [ ] **Scanned PDFs** are rejected today. Add OCR (Tesseract) at ingestion.
 - [ ] **Hybrid retrieval.** BM25 alongside dense search, plus a cross-encoder re-ranker, for exact terms like clause numbers.
+- [ ] **Claim-level faithfulness.** Replace phrase-based refusal detection and lexical citation checks with an NLI model.
+- [ ] **Persistent storage on Spaces.** Free Spaces reset on restart, so uploads there are temporary by design.
+- [ ] **Streaming answers** for long cross-document comparisons.
 
 <details>
 <summary><b>Troubleshooting</b></summary>
 
 | Symptom | Fix |
 |---|---|
-| `GROQ_API_KEY is not set` on startup | Create `backend/.env` as shown in Quick start. |
-| Answers return a "model not found" error | Groq retired the model. Check `Groq().models.list()` and update `GROQ_MODEL`. Avoid `gpt-oss-*` models, which put the answer in a separate reasoning channel. |
-| TLS / `FileNotFoundError` from httpx on Windows + conda | Handled automatically: PolicyIQ falls back to `certifi`'s certificate bundle. |
+| Answers say "GROQ_API_KEY is not set" | Create `backend/.env` (locally) or add the secret (on Spaces). |
+| "The language models are busy" | Every configured model hit its free-tier limit. Wait, or add models to `GROQ_FALLBACK_MODELS`. |
 | UI shows "Backend unreachable" | Start uvicorn first, or fix the API URL under Settings in the sidebar. |
-| "No document indexed yet" | Upload a PDF first. |
-| "…built with a different embedding model…" | The saved index predates a model change. Upload the PDF again. |
+| Library is empty right after start | The samples are still indexing (about a minute on first start). Click Refresh. |
+| TLS / `FileNotFoundError` from httpx on Windows + conda | Handled automatically: falls back to `certifi`'s certificate bundle. |
 </details>
 
 ---

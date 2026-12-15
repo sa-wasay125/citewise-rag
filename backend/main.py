@@ -1,12 +1,19 @@
 """
 main.py
 -------
-PolicyIQ FastAPI backend.
+Sourcewise FastAPI backend.
 
 Endpoints:
-  GET  /health  → Health check
-  POST /upload  → Upload PDF, process, embed, index (replaces previous doc)
-  POST /query   → Ask question, get grounded answer with sources
+  GET    /health                 Health check, settings, library size
+  GET    /documents              Documents visible to this workspace
+  POST   /documents              Upload a PDF and add it to the library
+  DELETE /documents/{id}         Remove one of your documents
+  POST   /query                  Ask across all or some documents
+  POST   /upload                 Alias of POST /documents (v1 clients)
+
+Workspaces: every request may send an `X-Workspace` header (the UI sends
+a random id per browser session). Uploads are visible only to their
+workspace; the bundled samples are visible to all and read-only.
 
 Run from the project root:
     python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
@@ -14,7 +21,9 @@ Interactive docs: http://127.0.0.1:8000/docs
 """
 
 import os
+import re
 import sys
+import threading
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 # Some log lines (and PDF-derived text) contain non-ASCII characters.
@@ -27,55 +36,104 @@ for _stream in (sys.stdout, sys.stderr):
     except (AttributeError, ValueError):
         pass
 
-from fastapi import FastAPI, File, UploadFile, HTTPException
+from contextlib import asynccontextmanager
+from typing import List, Optional
+
+from fastapi import FastAPI, File, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from backend.rag_pipeline import process_pdf
-from backend.embedder import process_and_index
-from backend.retriever import reload_index, get_index
+from backend.embedder import index_document
+from backend.store import get_library, SAMPLES_WORKSPACE
 from backend.answer_engine import generate_answer
 from backend.utils.file_handler import (
     save_uploaded_file,
+    get_upload_path,
     CONFIDENCE_THRESHOLD,
     EMBEDDING_MODEL,
+    GROQ_MODEL,
+    GROQ_FALLBACK_MODELS,
+    MAX_UPLOAD_MB,
+    MAX_DOCS_PER_WORKSPACE,
+    SEED_SAMPLES,
+    SAMPLES_DIR,
 )
 
-# Config (.env, paths, keys) is loaded by backend.utils.file_handler on import.
+VERSION = "2.0.0"
+DEFAULT_WORKSPACE = "default"
+_WORKSPACE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_seeding = threading.Event()
+
+
+# ──────────────────────────────────────────────
+# SAMPLE LIBRARY
+# ──────────────────────────────────────────────
+
+def seed_samples():
+    """Index the bundled sample PDFs into the shared, read-only workspace."""
+    _seeding.set()
+    try:
+        library = get_library()
+        for pdf in sorted(SAMPLES_DIR.glob("*.pdf")):
+            if library.find(pdf.name, SAMPLES_WORKSPACE):
+                continue
+            try:
+                index_document(process_pdf(str(pdf)), pdf.name, SAMPLES_WORKSPACE)
+            except Exception as e:
+                print(f"[!] Could not index sample {pdf.name}: {e}")
+    finally:
+        _seeding.clear()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    if SEED_SAMPLES:
+        # In the background, so the API answers health checks right away.
+        threading.Thread(target=seed_samples, daemon=True).start()
+    yield
+
 
 # ──────────────────────────────────────────────
 # APP SETUP
 # ──────────────────────────────────────────────
 
 app = FastAPI(
-    title="PolicyIQ API",
-    description="RAG-based document QA system for insurance and policy documents",
-    version="1.0.0"
+    title="Sourcewise API",
+    description="Grounded question answering across your documents, with page-level citations.",
+    version=VERSION,
+    lifespan=lifespan,
 )
 
-# Allow frontend to call the API
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
 # ──────────────────────────────────────────────
-# REQUEST / RESPONSE MODELS
+# MODELS
 # ──────────────────────────────────────────────
 
 class QueryRequest(BaseModel):
     question: str
+    # Documents to search; omitted or null means every visible document.
+    document_ids: Optional[List[str]] = None
 
 
 class SourceItem(BaseModel):
-    page: int
+    document_id: str
     source: str
+    page: int
     relevance_pct: int
     excerpt: str
+
+
+class DocumentRef(BaseModel):
+    id: str
+    filename: str
 
 
 class QueryResponse(BaseModel):
@@ -83,12 +141,23 @@ class QueryResponse(BaseModel):
     answer: str
     found: bool
     confidence_pct: int
-    sources: list
-    error: str | None = None
+    sources: List[SourceItem]
+    documents: List[DocumentRef] = []
+    model: Optional[str] = None
+    cached: bool = False
+    citations_corrected: int = 0
+    error: Optional[str] = None
 
 
-class UploadResponse(BaseModel):
+class DocumentItem(BaseModel):
+    id: str
     filename: str
+    pages: int
+    chunks: int
+    sample: bool
+
+
+class UploadResponse(DocumentItem):
     chunks_created: int
     message: str
 
@@ -98,7 +167,25 @@ class HealthResponse(BaseModel):
     version: str
     confidence_threshold: float
     embedding_model: str
-    document: dict | None = None
+    llm_models: List[str]
+    documents: int
+    indexing_samples: bool
+
+
+# ──────────────────────────────────────────────
+# HELPERS
+# ──────────────────────────────────────────────
+
+def _workspace(value: Optional[str]) -> str:
+    if not value:
+        return DEFAULT_WORKSPACE
+    if not _WORKSPACE_RE.match(value) or value == SAMPLES_WORKSPACE:
+        raise HTTPException(status_code=400, detail="Invalid X-Workspace header.")
+    return value
+
+
+def _doc_item(doc: dict) -> dict:
+    return {k: doc[k] for k in ("id", "filename", "pages", "chunks", "sample")}
 
 
 # ──────────────────────────────────────────────
@@ -106,171 +193,126 @@ class HealthResponse(BaseModel):
 # ──────────────────────────────────────────────
 
 @app.get("/health", response_model=HealthResponse)
-def health_check():
-    """
-    Health check endpoint.
-    Also reports the active confidence threshold and embedding model, so
-    the UI can display the same threshold the backend enforces.
-    """
+def health_check(x_workspace: Optional[str] = Header(None)):
+    """Status, active settings (so the UI shows the threshold the backend enforces) and library size."""
     return {
         "status": "ok",
-        "version": "1.0.0",
+        "version": VERSION,
         "confidence_threshold": CONFIDENCE_THRESHOLD,
         "embedding_model": EMBEDDING_MODEL,
-        "document": _indexed_document(),
+        "llm_models": [GROQ_MODEL] + GROQ_FALLBACK_MODELS,
+        "documents": len(get_library().list(_workspace(x_workspace))),
+        "indexing_samples": _seeding.is_set(),
     }
 
 
-def _indexed_document():
-    """Filename and chunk count of the currently indexed PDF, or None."""
-    try:
-        _, metadata = get_index()
-    except Exception:
-        return None
-    if not metadata:
-        return None
-    return {"filename": metadata[0]["source"], "chunks": len(metadata)}
+@app.get("/documents", response_model=List[DocumentItem])
+def list_documents(x_workspace: Optional[str] = Header(None)):
+    """Your uploads (newest first), then the shared sample documents."""
+    return [_doc_item(d) for d in get_library().list(_workspace(x_workspace))]
 
 
-@app.post("/upload", response_model=UploadResponse)
-def upload_pdf(file: UploadFile = File(...)):
+@app.post("/documents", response_model=UploadResponse)
+@app.post("/upload", response_model=UploadResponse, include_in_schema=False)
+def upload_document(file: UploadFile = File(...), x_workspace: Optional[str] = Header(None)):
     """
-    Upload a PDF file and build the FAISS index.
+    Upload a PDF and add it to the library.
 
-    Steps:
-    1. Validate file is a PDF
-    2. Save to disk
-    3. Extract text and chunk
-    4. Embed chunks and build FAISS index
-    5. Reload in-memory index
-    6. Return chunk count
-
-    This endpoint is called once per document.
-    After upload, use /query to ask questions.
-
-    Deliberately a plain (non-async) endpoint: FastAPI runs it in a worker
-    thread, so CPU-heavy embedding doesn't block /health or /query.
+    A file with the same name in your workspace is replaced. A plain
+    (non-async) endpoint on purpose: FastAPI runs it in a worker thread, so
+    CPU-heavy embedding doesn't block other requests.
     """
+    workspace = _workspace(x_workspace)
+    library = get_library()
 
-    # Validate file type
-    if not file.filename.endswith(".pdf"):
-        raise HTTPException(
-            status_code=400,
-            detail="Only PDF files are supported. Please upload a .pdf file."
-        )
+    if not file.filename or not file.filename.lower().endswith(".pdf"):
+        raise HTTPException(400, "Only PDF files are supported. Please upload a .pdf file.")
 
-    # Read file bytes
     file_bytes = file.file.read()
-
     if len(file_bytes) == 0:
+        raise HTTPException(400, "Uploaded file is empty.")
+    if len(file_bytes) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(400, f"File too large. Maximum size is {MAX_UPLOAD_MB} MB.")
+
+    filename = os.path.basename(file.filename)
+    if (library.count(workspace) >= MAX_DOCS_PER_WORKSPACE
+            and not library.find(filename, workspace)):
         raise HTTPException(
-            status_code=400,
-            detail="Uploaded file is empty."
+            400, f"Library limit reached ({MAX_DOCS_PER_WORKSPACE} documents). Remove one first."
         )
 
-    if len(file_bytes) > 50 * 1024 * 1024:  # 50MB limit
-        raise HTTPException(
-            status_code=400,
-            detail="File too large. Maximum size is 50MB."
-        )
-
-    # Save to disk
     try:
-        file_path = save_uploaded_file(file_bytes, file.filename)
+        path = save_uploaded_file(file_bytes, filename, workspace)
+        chunks = process_pdf(path)
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to save file: {str(e)}"
-        )
-
-    # Process PDF → chunks
-    try:
-        chunks = process_pdf(file_path)
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to process PDF: {str(e)}"
-        )
+        raise HTTPException(500, f"Failed to process PDF: {e}")
 
     if not chunks:
         raise HTTPException(
-            status_code=422,
-            detail="Could not extract text from PDF. The file may be scanned or image-based."
+            422, "Could not extract text from PDF. The file may be scanned or image-based."
         )
 
-    # Embed + index
     try:
-        process_and_index(chunks)
+        doc = index_document(chunks, filename, workspace)
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to build index: {str(e)}"
-        )
-
-    # Reload in-memory index so /query uses the new index immediately
-    try:
-        reload_index()
-    except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to reload index: {str(e)}"
-        )
+        raise HTTPException(500, f"Failed to build index: {e}")
 
     return {
-        "filename": file.filename,
-        "chunks_created": len(chunks),
-        "message": f"Successfully processed '{file.filename}'. {len(chunks)} chunks indexed. Ready for queries."
+        **_doc_item(doc),
+        "chunks_created": doc["chunks"],
+        "message": f"Added '{filename}' to your library ({doc['chunks']} passages).",
     }
+
+
+@app.delete("/documents/{doc_id}")
+def delete_document(doc_id: str, x_workspace: Optional[str] = Header(None)):
+    """Remove one of your documents. Sample documents are read-only."""
+    workspace = _workspace(x_workspace)
+    library = get_library()
+    doc = library.get(doc_id)
+    if doc is None or doc["workspace"] not in (workspace, SAMPLES_WORKSPACE):
+        raise HTTPException(404, "Document not found.")
+    if doc["workspace"] == SAMPLES_WORKSPACE:
+        raise HTTPException(403, "Sample documents can't be removed.")
+    library.remove(doc_id)
+    # Delete the stored PDF too: nothing of a removed upload is kept.
+    try:
+        os.remove(get_upload_path(doc["filename"], workspace))
+    except OSError:
+        pass
+    return {"deleted": doc_id}
 
 
 @app.post("/query", response_model=QueryResponse)
-def query_document(request: QueryRequest):
+def query_documents(request: QueryRequest, x_workspace: Optional[str] = Header(None)):
     """
-    Ask a question about the uploaded document.
+    Ask a question across your documents (or the subset in document_ids).
 
-    Returns:
-    - answer: grounded answer from the document
-    - found: whether relevant content was found
-    - confidence_pct: retrieval confidence score
-    - sources: page numbers and excerpts supporting the answer
-    - error: any error message
-
-    If no document is uploaded yet, returns an appropriate message.
-    If question is not answerable from the document, returns "not found".
+    Returns a grounded answer with [document, page] citations, the
+    retrieval confidence, the supporting passages and the documents cited.
+    Refuses (found=false) when the documents don't contain the answer.
     """
+    question = (request.question or "").strip()
+    if not question:
+        raise HTTPException(400, "Question cannot be empty.")
+    if len(question) > 500:
+        raise HTTPException(400, "Question too long. Maximum 500 characters.")
 
-    # Validate question
-    if not request.question or not request.question.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Question cannot be empty."
-        )
+    workspace = _workspace(x_workspace)
+    visible = {d["id"] for d in get_library().list(workspace)}
+    if request.document_ids is None:
+        doc_ids = list(visible)
+    else:
+        doc_ids = [d for d in request.document_ids if d in visible]
+        unknown = set(request.document_ids) - visible
+        if unknown:
+            raise HTTPException(404, f"Unknown document id(s): {', '.join(sorted(unknown))}")
 
-    if len(request.question) > 500:
-        raise HTTPException(
-            status_code=400,
-            detail="Question too long. Maximum 500 characters."
-        )
-
-    # Generate answer
     try:
-        result = generate_answer(request.question.strip())
-    except FileNotFoundError:
-        raise HTTPException(
-            status_code=404,
-            detail="No document has been uploaded yet. Please upload a PDF first using /upload."
-        )
+        result = generate_answer(question, doc_ids)
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to generate answer: {str(e)}"
-        )
+        raise HTTPException(500, f"Failed to generate answer: {e}")
 
-    return {
-        "question":       result["question"],
-        "answer":         result["answer"],
-        "found":          result["found"],
-        "confidence_pct": result["confidence_pct"],
-        "sources":        result["sources"],
-        "error":          result.get("error")
-    }
+    return {k: result.get(k) for k in
+            ("question", "answer", "found", "confidence_pct", "sources", "documents",
+             "model", "cached", "error")} | {"citations_corrected": result.get("citations_corrected", 0)}

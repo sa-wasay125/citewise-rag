@@ -1,7 +1,7 @@
 """
 file_handler.py
 ---------------
-Single configuration authority for PolicyIQ.
+Single configuration authority for Sourcewise.
 
 Every other module imports its settings from here, so this file:
   - resolves PROJECT_ROOT and loads backend/.env explicitly (cwd-independent)
@@ -60,12 +60,22 @@ CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", 500))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", 50))
 TOP_K = int(os.getenv("TOP_K", 5))
 # Upper bound on passages sent to the LLM after query expansion.
-MAX_CONTEXT_CHUNKS = int(os.getenv("MAX_CONTEXT_CHUNKS", 10))
+MAX_CONTEXT_CHUNKS = int(os.getenv("MAX_CONTEXT_CHUNKS", 12))
+# A document joins a multi-document answer only if its best passage scores
+# within this margin of the best passage overall.
+DOC_MARGIN = float(os.getenv("DOC_MARGIN", 0.10))
 CONFIDENCE_THRESHOLD = float(os.getenv("CONFIDENCE_THRESHOLD", 0.45))
 
 # Embedding model (sentence-transformers id). The threshold above is
 # calibrated for this model — change both together.
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-base-en-v1.5")
+
+# Library limits (protect a free public deployment)
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", 20))
+MAX_DOCS_PER_WORKSPACE = int(os.getenv("MAX_DOCS_PER_WORKSPACE", 10))
+# Index the bundled sample documents on startup.
+SEED_SAMPLES = os.getenv("SEED_SAMPLES", "true").lower() in ("1", "true", "yes")
+SAMPLES_DIR = PROJECT_ROOT / "docs" / "samples"
 
 # API key (secret — lives only in backend/.env, never in git)
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
@@ -73,6 +83,16 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 # LLM model id (Groq). Configurable so a provider lineup change needs no code
 # edit — just update GROQ_MODEL in backend/.env.
 GROQ_MODEL = os.getenv("GROQ_MODEL", "qwen/qwen3.8-27b")
+# Tried in order when the main model is rate-limited. Groq's free tier
+# allows ~100 requests/day per model, so each fallback adds capacity.
+GROQ_FALLBACK_MODELS = [m.strip() for m in os.getenv(
+    "GROQ_FALLBACK_MODELS", "openai/gpt-oss-120b,openai/gpt-oss-20b").split(",") if m.strip()]
+
+# Query expansion is skipped when the user's own question already matches
+# this strongly (the answer was found; save an LLM call).
+EXPAND_BELOW = float(os.getenv("EXPAND_BELOW", 0.70))
+# Identical questions over unchanged documents are answered from memory.
+ANSWER_CACHE_SIZE = int(os.getenv("ANSWER_CACHE_SIZE", 256))
 
 
 def ensure_dirs():
@@ -81,7 +101,7 @@ def ensure_dirs():
     os.makedirs(FAISS_INDEX_DIR, exist_ok=True)
 
 
-def save_uploaded_file(file_bytes: bytes, filename: str) -> str:
+def save_uploaded_file(file_bytes: bytes, filename: str, workspace: str = "default") -> str:
     """
     Save raw bytes of an uploaded file to the uploads directory.
 
@@ -90,9 +110,8 @@ def save_uploaded_file(file_bytes: bytes, filename: str) -> str:
 
     Returns the absolute path where the file was saved.
     """
-    ensure_dirs()
-    safe_name = Path(filename).name
-    save_path = os.path.join(UPLOAD_DIR, safe_name)
+    save_path = get_upload_path(filename, workspace)
+    os.makedirs(os.path.dirname(save_path), exist_ok=True)
 
     with open(save_path, "wb") as f:
         f.write(file_bytes)
@@ -101,14 +120,9 @@ def save_uploaded_file(file_bytes: bytes, filename: str) -> str:
     return save_path
 
 
-def get_upload_path(filename: str) -> str:
-    """Return the full path for a given filename in uploads dir."""
-    return os.path.join(UPLOAD_DIR, Path(filename).name)
-
-
-def file_exists(filename: str) -> bool:
-    """Check if a file already exists in uploads dir."""
-    return os.path.exists(get_upload_path(filename))
+def get_upload_path(filename: str, workspace: str = "default") -> str:
+    """Where save_uploaded_file() stores `filename` for `workspace`."""
+    return os.path.join(UPLOAD_DIR, Path(workspace).name, Path(filename).name)
 
 
 if __name__ == "__main__":

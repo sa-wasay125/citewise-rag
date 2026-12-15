@@ -1,147 +1,128 @@
 """
 retriever.py
 ------------
-Handles:
-  - Taking a user query
-  - Searching FAISS for top K relevant chunks
-  - Filtering by confidence threshold
-  - Widening context for broad questions (multi-query merge)
-  - Formatting context for LLM consumption
-  - Returning structured results with source attribution
+Retrieval stage: finds the passages a question should be answered from.
+
+  - Searches every document in scope (one, several, or the whole library),
+    taking the top-K passages *per document* so a large document cannot
+    crowd out a small one.
+  - Gate 1: passages below CONFIDENCE_THRESHOLD are not evidence. If none
+    clear it, the question is refused without an LLM call.
+  - Document selection, decided on the user's own question:
+      * if the question names documents ("the travel policy", "the
+        services agreement"), only those are searched;
+      * otherwise a document joins the answer only if its best passage
+        scores within DOC_MARGIN of the best passage overall, so a
+        question about one document isn't padded with loosely related
+        text from the others.
+  - expand_context() widens the evidence with passages found by
+    document-style rephrasings (query expansion), within the selected
+    documents only.
+  - Passages are interleaved across documents (best first, round-robin)
+    up to MAX_CONTEXT_CHUNKS and labelled [Document N | Page P] for the LLM.
 """
 
 import os
+import re
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from typing import List, Dict, Any, Tuple
-from backend.embedder import search_index, load_index
-from backend.utils.file_handler import CONFIDENCE_THRESHOLD, TOP_K, MAX_CONTEXT_CHUNKS
+from typing import Any, Dict, List
+
+from backend.embedder import embed_query
+from backend.store import get_library
+from backend.utils.file_handler import (
+    CONFIDENCE_THRESHOLD, TOP_K, MAX_CONTEXT_CHUNKS, DOC_MARGIN,
+)
 
 
-# ──────────────────────────────────────────────
-# GLOBAL INDEX CACHE
-# ──────────────────────────────────────────────
-
-# Load index once at module level — avoids reloading on every query
-_index = None
-_metadata = None
+# Filename words too generic to identify a document on their own.
+_GENERIC = {
+    "policy", "policies", "document", "documents", "file", "final", "copy",
+    "version", "draft", "scan", "new", "old", "the", "and", "for", "with",
+}
 
 
-def get_index():
+def named_documents(question: str, doc_ids: List[str]) -> List[str]:
     """
-    Lazy-load the FAISS index.
-    First call loads from disk, subsequent calls return cached version.
+    Documents the question refers to by name.
+
+    A document is named when the question contains a distinctive word of its
+    file name: at least 4 letters, not generic, and shared by fewer than
+    half of the documents in scope ("travel" in travel_insurance_policy.pdf).
     """
-    global _index, _metadata
+    library = get_library()
+    words = {d: {w for w in re.split(r"[^a-z]+", os.path.splitext(
+                 (library.get(d) or {}).get("filename", ""))[0].lower())
+                 if len(w) >= 4 and w not in _GENERIC}
+             for d in doc_ids}
+    asked = set(re.split(r"[^a-z]+", question.lower()))
+    limit = max(1, (len(doc_ids) - 1) // 2) if len(doc_ids) > 2 else 1
+    named = []
+    for d, ws in words.items():
+        hits = [w for w in ws & asked if sum(w in o for o in words.values()) <= limit]
+        if hits:
+            named.append(d)
+    return named if len(named) < len(doc_ids) else []
 
-    if _index is None or _metadata is None:
-        print("[OK] Loading FAISS index into memory...")
-        _index, _metadata = load_index()
-
-    return _index, _metadata
-
-
-def reload_index():
-    """
-    Force reload the index from disk.
-    Called after a new PDF is uploaded and indexed.
-    """
-    global _index, _metadata
-    _index, _metadata = load_index()
-    print("[OK] FAISS index reloaded")
-
-
-# ──────────────────────────────────────────────
-# CORE RETRIEVER
-# ──────────────────────────────────────────────
 
 def retrieve(
     query: str,
+    doc_ids: List[str],
     top_k: int = TOP_K,
-    confidence_threshold: float = CONFIDENCE_THRESHOLD
+    confidence_threshold: float = CONFIDENCE_THRESHOLD,
 ) -> Dict[str, Any]:
     """
-    Main retrieval function.
+    Search `doc_ids` for `query`.
 
-    Steps:
-    1. Load FAISS index
-    2. Search for top K similar chunks
-    3. Filter by confidence threshold
-    4. Format context string for LLM
-    5. Return structured result
-
-    Returns:
-    {
-        "query": "original query",
-        "found": True/False,
-        "results": [...],          ← all retrieved chunks with scores
-        "context": "...",          ← formatted text for LLM prompt
-        "top_score": 0.87,         ← best match score
-        "source_pages": [3, 4, 6]  ← pages referenced
-    }
+    Returns {query, found, top_score, results, documents, doc_ids, context,
+    reason}. `documents` lists the documents the answer may draw on, in
+    label order: [{"label": 1, "id", "filename"}].
     """
     if not query or not query.strip():
-        return _empty_result(query, reason="Empty query")
+        return _empty_result(query, "Empty query")
+    if not doc_ids:
+        return _empty_result(query, "No documents selected. Upload a PDF or pick one from the library.")
 
     try:
-        index, metadata = get_index()
-    except (FileNotFoundError, RuntimeError):
-        # faiss.read_index raises RuntimeError when the file is missing
-        return _empty_result(query, reason="No document indexed yet. Please upload a PDF first.")
+        hits = get_library().search(embed_query(query), doc_ids, top_k)
+    except RuntimeError as e:  # e.g. library built with another embedding model
+        return _empty_result(query, str(e))
 
-    # Search FAISS
-    try:
-        raw_results = search_index(query, index, metadata, top_k=top_k)
-    except RuntimeError as e:
-        # e.g. index built with a different embedding model
-        return _empty_result(query, reason=str(e))
+    named = named_documents(query, doc_ids) if len(doc_ids) > 1 else []
+    if named:
+        hits = [h for h in hits if h["doc_id"] in named]
 
-    if not raw_results:
-        return _empty_result(query, reason="No results found")
+    if not hits:
+        return _empty_result(query, "The selected documents are empty.")
 
-    # Get best score
-    top_score = raw_results[0]["score"] if raw_results else 0.0
+    top_score = hits[0]["score"]
+    evidence = [h for h in hits if h["score"] >= confidence_threshold]
+    if not evidence:
+        result = _empty_result(
+            query,
+            f"Best match score {top_score:.2f} is below confidence threshold {confidence_threshold}",
+        )
+        result["top_score"] = top_score
+        return result
 
-    # Filter by confidence threshold
-    filtered = [r for r in raw_results if r["score"] >= confidence_threshold]
+    # Keep documents whose best passage is close to the overall best.
+    best_per_doc: Dict[str, float] = {}
+    for h in evidence:
+        best_per_doc.setdefault(h["doc_id"], h["score"])
+    if named:
+        selected = list(best_per_doc)
+    else:
+        selected = [d for d, s in best_per_doc.items() if s >= top_score - DOC_MARGIN]
+    evidence = [h for h in evidence if h["doc_id"] in selected]
 
-    if not filtered:
-        return {
-            "query": query,
-            "found": False,
-            "results": raw_results,
-            "context": "",
-            "top_score": top_score,
-            "source_pages": [],
-            "reason": f"Best match score {top_score:.2f} is below confidence threshold {confidence_threshold}"
-        }
+    return _package(query, top_score, evidence, selected)
 
-    # Build context string for LLM
-    context = _build_context(filtered)
-
-    # Collect unique source pages
-    source_pages = sorted(list(set(r["page_number"] for r in filtered)))
-
-    return {
-        "query": query,
-        "found": True,
-        "results": filtered,
-        "context": context,
-        "top_score": top_score,
-        "source_pages": source_pages,
-        "reason": None
-    }
-
-
-# ──────────────────────────────────────────────
-# MULTI-QUERY CONTEXT (broad questions)
-# ──────────────────────────────────────────────
 
 def expand_context(
     primary: Dict[str, Any],
     extra_queries: List[str],
-    max_chunks: int = MAX_CONTEXT_CHUNKS,
+    top_k: int = TOP_K,
     confidence_threshold: float = CONFIDENCE_THRESHOLD,
 ) -> Dict[str, Any]:
     """
@@ -151,157 +132,117 @@ def expand_context(
     Broad questions ("what is covered?") match vaguely related text, so the
     passages that really answer them can rank below the top-K. Searching
     with a few document-style rephrasings and merging the hits fixes that.
-
-    - Every merged passage must still clear the confidence threshold.
-    - A passage found by several queries keeps its best score.
-    - The result is capped at `max_chunks`, best first, and keeps
-      primary["top_score"] (Gate 1 is always decided on the user's own
-      question, never on a rephrasing).
+    Only the documents already selected are searched, every merged passage
+    must clear the threshold, a passage found twice keeps its best score,
+    and top_score stays that of the user's own question.
     """
     if not primary.get("found") or not extra_queries:
         return primary
 
-    index, metadata = get_index()
-    best: Dict[int, Dict[str, Any]] = {
-        r["chunk_index"]: r for r in primary["results"]
-    }
-
+    library = get_library()
+    best: Dict[int, Dict[str, Any]] = {h["row"]: h for h in primary["results"]}
     for q in extra_queries:
         try:
-            hits = search_index(q, index, metadata, top_k=TOP_K)
+            hits = library.search(embed_query(q), primary["doc_ids"], top_k)
         except RuntimeError:
             continue
         for h in hits:
-            if h["score"] < confidence_threshold:
-                continue
-            seen = best.get(h["chunk_index"])
-            if seen is None or h["score"] > seen["score"]:
-                best[h["chunk_index"]] = h
+            if h["score"] >= confidence_threshold and (
+                h["row"] not in best or h["score"] > best[h["row"]]["score"]
+            ):
+                best[h["row"]] = h
 
-    merged = sorted(best.values(), key=lambda r: r["score"], reverse=True)[:max_chunks]
+    return _package(primary["query"], primary["top_score"], list(best.values()), primary["doc_ids"])
+
+
+# ──────────────────────────────────────────────
+# HELPERS
+# ──────────────────────────────────────────────
+
+def _interleave(hits: List[Dict[str, Any]], cap: int) -> List[Dict[str, Any]]:
+    """Best-first round-robin across documents, capped at `cap` passages."""
+    by_doc: Dict[str, List[Dict[str, Any]]] = {}
+    for h in sorted(hits, key=lambda h: h["score"], reverse=True):
+        by_doc.setdefault(h["doc_id"], []).append(h)
+    queues = list(by_doc.values())  # already ordered by each doc's best score
+    picked: List[Dict[str, Any]] = []
+    while len(picked) < cap and any(queues):
+        for q in queues:
+            if q and len(picked) < cap:
+                picked.append(q.pop(0))
+    return picked
+
+
+def _package(query: str, top_score: float, hits: List[Dict[str, Any]], doc_ids: List[str]) -> Dict[str, Any]:
+    results = _interleave(hits, MAX_CONTEXT_CHUNKS)
+
+    # Number documents 1..n in order of their best passage.
+    labels: Dict[str, int] = {}
+    for r in results:
+        labels.setdefault(r["doc_id"], len(labels) + 1)
+    library = get_library()
+    documents = [
+        {"label": n, "id": d, "filename": (library.get(d) or {}).get("filename", "document")}
+        for d, n in labels.items()
+    ]
+    for r in results:
+        r["label"] = labels[r["doc_id"]]
 
     return {
-        **primary,
-        "results": merged,
-        "context": _build_context(merged),
-        "source_pages": sorted({r["page_number"] for r in merged}),
+        "query": query,
+        "found": True,
+        "top_score": top_score,
+        "results": results,
+        "documents": documents,
+        "doc_ids": doc_ids,
+        "context": _build_context(results, documents),
+        "reason": None,
     }
 
 
-# ──────────────────────────────────────────────
-# CONTEXT BUILDER
-# ──────────────────────────────────────────────
-
-def _build_context(results: List[Dict[str, Any]]) -> str:
+def _build_context(results: List[Dict[str, Any]], documents: List[Dict[str, Any]]) -> str:
     """
-    Format retrieved chunks into a clean context string for the LLM.
+    Format passages for the LLM, grouped by document and in page order:
 
-    Format:
-    [Source: filename.pdf | Page: 3 | Relevance: 87%]
-    <chunk text>
+        DOCUMENT 1: travel_insurance_policy.pdf
 
-    [Source: filename.pdf | Page: 6 | Relevance: 79%]
-    <chunk text>
-
-    This format lets the LLM know exactly where each piece of info came from.
-    The LLM is then instructed to only answer from this context.
+        [Document 1 | Page 2]
+        <passage text>
     """
     parts = []
-
-    for r in results:
-        score_pct = int(r["score"] * 100)
-        header = (
-            f"[Source: {r['source']} | "
-            f"Page: {r['page_number']} | "
-            f"Relevance: {score_pct}%]"
-        )
-        parts.append(f"{header}\n{r['text']}")
-
+    for doc in documents:
+        parts.append(f"DOCUMENT {doc['label']}: {doc['filename']}")
+        mine = sorted((r for r in results if r["label"] == doc["label"]),
+                      key=lambda r: (r["page_number"], r["chunk_index"]))
+        for r in mine:
+            parts.append(f"[Document {doc['label']} | Page {r['page_number']}]\n{r['text']}")
     return "\n\n".join(parts)
 
 
-# ──────────────────────────────────────────────
-# HELPER
-# ──────────────────────────────────────────────
-
 def _empty_result(query: str, reason: str = "") -> Dict[str, Any]:
-    """Build a retrieve()-shaped result for the "nothing usable found" case."""
+    """A retrieve()-shaped result for the "nothing usable found" case."""
     return {
         "query": query,
         "found": False,
-        "results": [],
-        "context": "",
         "top_score": 0.0,
-        "source_pages": [],
-        "reason": reason
+        "results": [],
+        "documents": [],
+        "doc_ids": [],
+        "context": "",
+        "reason": reason,
     }
 
-
-# ──────────────────────────────────────────────
-# SOURCE ATTRIBUTION FORMATTER
-# ──────────────────────────────────────────────
 
 def format_sources(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """
-    Format results for API response — clean source attribution.
-
-    Returns list of:
-    {
-        "page": 3,
-        "source": "sample_policy.pdf",
-        "relevance_pct": 87,
-        "excerpt": "first 200 chars of chunk..."
-    }
-
-    This is what the frontend will display under every answer.
-    """
+    """Passages as returned by the API: document, page, match and an excerpt."""
     sources = []
-    for r in results:
+    for r in sorted(results, key=lambda r: r["score"], reverse=True):
+        text = r["text"].lstrip(".,;: ")
         sources.append({
-            "page": r["page_number"],
+            "document_id": r["doc_id"],
             "source": r["source"],
+            "page": r["page_number"],
             "relevance_pct": int(r["score"] * 100),
-            "excerpt": r["text"][:200] + "..." if len(r["text"]) > 200 else r["text"]
+            "excerpt": text[:240] + "…" if len(text) > 240 else text,
         })
     return sources
-
-
-# ──────────────────────────────────────────────
-# TEST
-# ──────────────────────────────────────────────
-
-if __name__ == "__main__":
-    test_queries = [
-        "What is the claim limit for hospitalization?",
-        "What is covered under room rent expenses?",
-        "What diseases are excluded from the policy?",
-        "What is the ambulance expense coverage?",
-        "Is mental illness covered?",
-        "What is the grace period for premium payment?",
-        "xyzxyzxyz this query should not match anything"
-    ]
-
-    print("=" * 65)
-    print("RETRIEVER TEST")
-    print("=" * 65)
-
-    for query in test_queries:
-        print(f"\nQuery: {query}")
-        print("-" * 50)
-
-        result = retrieve(query)
-
-        if result["found"]:
-            print(f"  Found    : YES")
-            print(f"  Top score: {result['top_score']:.4f}")
-            print(f"  Pages    : {result['source_pages']}")
-            print(f"  Context preview:")
-            print(f"    {result['context'][:200]}...")
-        else:
-            print(f"  Found    : NO")
-            print(f"  Reason   : {result['reason']}")
-            print(f"  Top score: {result['top_score']:.4f}")
-
-    print("\n" + "=" * 65)
-    print("[OK] Retriever working correctly")
-    print("=" * 65)

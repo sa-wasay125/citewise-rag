@@ -11,3 +11,5 @@ python-dotenv==1.0.1
 sentence-transformers==3.0.1
 groq==1.2.0
 pytest==9.2.0
+numpy==1.26.4
+transformers==4.57.6

@@ -1,14 +1,18 @@
 """
 app.py
 ------
-Streamlit UI for PolicyIQ.
+Streamlit UI for Sourcewise.
 
 A thin client over the FastAPI backend:
-  - Sidebar : backend status, policy PDF upload (POST /upload),
-              a short "how answers work" note, settings
+  - Sidebar : document library (upload several PDFs, choose which ones a
+              question searches, remove your own), backend status, notes
   - Main    : question/answer thread (POST /query)
-  - Answers : grounded answer, retrieval-match meter (with the evidence
-              threshold marked), cited pages and the source passages
+  - Answers : grounded answer with [document, page] citations, a
+              retrieval-match meter (threshold marked), cited documents
+              and the source passages grouped by document
+
+Each browser session gets a private workspace id, kept in the URL (?ws=…)
+so a refresh keeps your library. Sample documents are shared by everyone.
 
 Visual styling lives in frontend/style.css; theme colours in
 .streamlit/config.toml.
@@ -19,6 +23,7 @@ Run (from the project root, with the API already running on :8000):
 
 import html
 import os
+import uuid
 from pathlib import Path
 
 import requests
@@ -27,33 +32,32 @@ import streamlit as st
 # ──────────────────────────────────────────────
 # CONFIG
 # ──────────────────────────────────────────────
-DEFAULT_API_URL = os.getenv("POLICYIQ_API_URL", "http://127.0.0.1:8000")
-# Evidence threshold (%) shown in the UI. Replaced on every run by the
-# value the backend reports from /health, so both always agree.
+DEFAULT_API_URL = os.getenv("SOURCEWISE_API_URL", "http://127.0.0.1:8000")
+# Evidence threshold (%) shown in the UI; replaced by the backend's value.
 THRESHOLD_PCT = 45
-REQUEST_TIMEOUT = 120  # seconds — embedding a PDF can take a while
+REQUEST_TIMEOUT = 180  # seconds — embedding a long PDF can take a while
 
 FRONTEND_DIR = Path(__file__).resolve().parent
 FAVICON = FRONTEND_DIR / "assets" / "favicon.png"
 
-# Tailored questions for the bundled sample policy...
-SAMPLE_DOC = "sample_policy.pdf"
+# Suggestions for the bundled sample library (health policy, travel policy,
+# services agreement)...
 SAMPLE_QUESTIONS = [
+    "How do I make a claim under each policy, and by when?",
     "What is the grace period for premium payment?",
-    "Is ambulance cover included, and up to what limit?",
-    "What is the waiting period for pre-existing diseases?",
-    "Which treatments are excluded in the first two years?",
+    "What service credits apply if uptime drops below 99%?",
+    "Compare the cancellation and refund terms across the documents",
 ]
-# ...and general ones that work for any uploaded document.
+# ...and general ones that work for any uploaded documents.
 GENERAL_QUESTIONS = [
-    "What does this document cover?",
+    "What does each document cover?",
     "What are the costs or amounts mentioned?",
-    "What are the key dates, deadlines or timelines?",
-    "What are the payment terms?",
+    "What are the key dates, deadlines or notice periods?",
+    "Summarise the obligations of each party",
 ]
 
 st.set_page_config(
-    page_title="PolicyIQ",
+    page_title="Sourcewise · Ask your documents",
     page_icon=str(FAVICON) if FAVICON.exists() else None,
     layout="centered",
     initial_sidebar_state="expanded",
@@ -66,46 +70,40 @@ st.markdown(
 
 
 # ──────────────────────────────────────────────
+# SESSION STATE
+# ──────────────────────────────────────────────
+defaults = {
+    "messages": [],       # list of {role, content|result}
+    "api_url": DEFAULT_API_URL,
+    "pending": None,      # question queued by a suggestion button
+    "uploader_key": 0,    # bumped to clear the file uploader
+    "excluded": set(),    # document ids the user unticked
+    "flash": None,        # one-off message after an upload
+}
+for key, value in defaults.items():
+    st.session_state.setdefault(key, value)
+
+# Private workspace per browser session, kept in the URL across refreshes.
+if "ws" not in st.query_params:
+    st.query_params["ws"] = uuid.uuid4().hex[:16]
+WORKSPACE = st.query_params["ws"]
+
+
+# ──────────────────────────────────────────────
 # API HELPERS
 # ──────────────────────────────────────────────
 def api_url() -> str:
-    """Base URL of the backend (editable in the sidebar), without trailing slash."""
-    return st.session_state.get("api_url", DEFAULT_API_URL).rstrip("/")
+    return st.session_state.api_url.rstrip("/")
 
 
-def check_health():
-    """Return the /health payload, or None if the backend is unreachable."""
+def _call(method: str, path: str, **kwargs) -> dict:
+    """HTTP call to the API. Returns {ok, data|detail}."""
     try:
-        r = requests.get(f"{api_url()}/health", timeout=5)
-        return r.json() if r.status_code == 200 else None
-    except (requests.RequestException, ValueError):
-        return None
-
-
-def upload_pdf(file) -> dict:
-    """POST a PDF to /upload. Returns {ok, data|detail}."""
-    files = {"file": (file.name, file.getvalue(), "application/pdf")}
-    try:
-        r = requests.post(f"{api_url()}/upload", files=files, timeout=REQUEST_TIMEOUT)
+        r = requests.request(method, f"{api_url()}{path}",
+                             headers={"X-Workspace": WORKSPACE},
+                             timeout=kwargs.pop("timeout", REQUEST_TIMEOUT), **kwargs)
     except requests.RequestException as e:
         return {"ok": False, "detail": f"Could not reach the API: {e}"}
-
-    if r.status_code == 200:
-        return {"ok": True, "data": r.json()}
-    return {"ok": False, "detail": _extract_detail(r)}
-
-
-def ask_question(question: str) -> dict:
-    """POST a question to /query. Returns {ok, data|detail}."""
-    try:
-        r = requests.post(
-            f"{api_url()}/query",
-            json={"question": question},
-            timeout=REQUEST_TIMEOUT,
-        )
-    except requests.RequestException as e:
-        return {"ok": False, "detail": f"Could not reach the API: {e}"}
-
     if r.status_code == 200:
         return {"ok": True, "data": r.json()}
     return {"ok": False, "detail": _extract_detail(r)}
@@ -123,6 +121,37 @@ def _extract_detail(response) -> str:
         return f"HTTP {response.status_code}: {response.text[:200]}"
 
 
+def check_health():
+    res = _call("GET", "/health", timeout=5)
+    return res["data"] if res["ok"] else None
+
+
+def list_documents() -> list:
+    res = _call("GET", "/documents", timeout=10)
+    return res["data"] if res["ok"] else []
+
+
+def upload_pdf(file) -> dict:
+    return _call("POST", "/documents",
+                 files={"file": (file.name, file.getvalue(), "application/pdf")})
+
+
+def delete_document(doc_id: str) -> dict:
+    return _call("DELETE", f"/documents/{doc_id}", timeout=30)
+
+
+def ask_question(question: str, doc_ids: list) -> dict:
+    return _call("POST", "/query", json={"question": question, "document_ids": doc_ids})
+
+
+def stem(filename: str) -> str:
+    return os.path.splitext(filename)[0]
+
+
+def plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
 # ──────────────────────────────────────────────
 # RENDERING
 # ──────────────────────────────────────────────
@@ -137,7 +166,7 @@ def _match_tier(pct: int) -> tuple:
     return "below threshold", "tier-none"
 
 
-def _meter_html(pct: int) -> str:
+def _meter_html(pct: int, note: str = "") -> str:
     """Thin match meter with the evidence threshold marked on the track."""
     pct = min(max(pct, 0), 100)
     label, cls = _match_tier(pct)
@@ -151,25 +180,22 @@ def _meter_html(pct: int) -> str:
         <div class="fill" style="width:{pct}%"></div>
         <div class="tick" style="left:{THRESHOLD_PCT}%" title="Evidence threshold"></div>
       </div>
-      <div class="meter-foot mono">threshold {THRESHOLD_PCT}%</div>
+      <div class="meter-foot mono">threshold {THRESHOLD_PCT}%{html.escape(note)}</div>
     </div>"""
 
 
-def render_question(text: str):
-    """Render the user's question as a serif pull-quote."""
-    st.html(f'<div class="q"><div class="eyebrow">Question</div>'
+def render_question(text: str, scope: str = ""):
+    st.html(f'<div class="q"><div class="eyebrow">Question{html.escape(scope)}</div>'
             f'<div class="q-text">{html.escape(text)}</div></div>')
 
 
 def render_answer(result: dict):
-    """Render a /query result: answer, match meter, cited pages, sources."""
-    answer = result.get("answer", "")
+    """Render a /query result: answer, match meter, cited documents, sources."""
     found = result.get("found", False)
     confidence = int(result.get("confidence_pct", 0))
     sources = result.get("sources", []) or []
     error = result.get("error")
 
-    # Backend / LLM error (e.g. invalid API key or unreachable API)
     if error:
         st.html(f"""
         <div class="notice notice-error">
@@ -178,79 +204,82 @@ def render_answer(result: dict):
         </div>""")
         return
 
-    # Refusal — explain which gate stopped it
     if not found:
         if confidence < THRESHOLD_PCT:
             why = (f"The closest passage matched at {confidence}%, below the "
                    f"{THRESHOLD_PCT}% evidence threshold, so no answer was generated.")
         else:
             why = ("Related sections were found, but none of them actually "
-                   "answer the question, so PolicyIQ declined rather than guess.")
+                   "answer the question, so Sourcewise declined rather than guess.")
         st.html(f"""
         <div class="notice notice-refusal">
-          <div class="notice-title">Not stated in this document</div>
+          <div class="notice-title">Not stated in the selected documents</div>
           <div class="notice-body">{why}</div>
         </div>""")
         st.html(_meter_html(confidence))
         return
 
     st.html('<div class="eyebrow answer-label">Answer</div>')
-    st.markdown(answer)
+    st.markdown(result.get("answer", ""))
 
-    pages = sorted({s["page"] for s in sources})
-    chips = "".join(f'<span class="chip">p.&nbsp;{p}</span>' for p in pages)
+    # Cited pages, grouped by document
+    by_doc: dict = {}
+    for s in sources:
+        by_doc.setdefault(s["source"], []).append(s)
+    rows = []
+    for name, items in by_doc.items():
+        pages = sorted({s["page"] for s in items})
+        chips = "".join(f'<span class="chip">p.&nbsp;{p}</span>' for p in pages)
+        rows.append(f'<div class="cite-row"><span class="cite-doc">{html.escape(stem(name))}</span>'
+                    f'<span class="chips">{chips}</span></div>')
+    note = ""
+    if result.get("model"):
+        note = f" · {result['model'].split('/')[-1]}"
+    if result.get("cached"):
+        note += " · cached"
+    fixed = result.get("citations_corrected", 0)
+    if fixed:
+        note += f" · {plural(fixed, 'page reference')} corrected"
     st.html(f"""
     <div class="answer-meta">
-      {_meter_html(confidence)}
+      {_meter_html(confidence, note)}
       <div class="pages">
-        <div class="eyebrow">Cited pages</div>
-        <div class="chips">{chips}</div>
+        <div class="eyebrow">Cited</div>
+        {''.join(rows)}
       </div>
     </div>""")
 
     if sources:
-        with st.expander(f"Source passages  ·  {len(sources)}"):
+        label = f"Source passages  ·  {len(sources)}"
+        if len(by_doc) > 1:
+            label += f"  ·  {len(by_doc)} documents"
+        with st.expander(label):
             blocks = []
-            for s in sources:
-                blocks.append(f"""
-                <div class="src">
-                  <div class="src-head mono">
-                    <span>p. {s['page']}</span>
-                    <span class="muted">{s['relevance_pct']}% match &middot; {html.escape(s['source'])}</span>
-                  </div>
-                  <blockquote>{html.escape(s['excerpt'].lstrip('.,;: '))}</blockquote>
-                </div>""")
+            for name, items in by_doc.items():
+                blocks.append(f'<div class="src-doc mono">{html.escape(name)}</div>')
+                for s in items:
+                    blocks.append(f"""
+                    <div class="src">
+                      <div class="src-head mono">
+                        <span>p. {s['page']}</span>
+                        <span class="muted">{s['relevance_pct']}% match</span>
+                      </div>
+                      <blockquote>{html.escape(s['excerpt'])}</blockquote>
+                    </div>""")
             st.html("".join(blocks))
-
-
-# ──────────────────────────────────────────────
-# SESSION STATE
-# ──────────────────────────────────────────────
-defaults = {
-    "messages": [],         # list of {role, content|result}
-    "api_url": DEFAULT_API_URL,
-    "doc": None,            # {"filename", "chunks"} once a PDF is indexed
-    "pending": None,        # question queued by a suggestion button
-}
-for key, value in defaults.items():
-    st.session_state.setdefault(key, value)
 
 
 # ──────────────────────────────────────────────
 # SIDEBAR
 # ──────────────────────────────────────────────
 with st.sidebar:
-    st.html('<div class="brand"><span class="mark">§</span>'
-            '<span class="brand-name">PolicyIQ</span></div>')
+    st.html('<div class="brand"><span class="mark">S</span>'
+            '<span class="brand-name">Sourcewise</span></div>')
 
     health = check_health()
     healthy = health is not None
-    if healthy and "confidence_threshold" in health:
-        THRESHOLD_PCT = round(health["confidence_threshold"] * 100)
-    # The backend is the source of truth for which document is indexed
-    # (survives page refreshes and interrupted uploads).
     if healthy:
-        st.session_state.doc = health.get("document")
+        THRESHOLD_PCT = round(health["confidence_threshold"] * 100)
     status_cls = "online" if healthy else "offline"
     status_txt = "Backend online" if healthy else "Backend unreachable"
     st.html(f'<div class="status {status_cls}"><span class="dot"></span>{status_txt}'
@@ -259,40 +288,76 @@ with st.sidebar:
         st.caption("Start the API from the project root:")
         st.code("python -m uvicorn backend.main:app --port 8000", language="bash")
 
-    st.html('<div class="side-section eyebrow">Document</div>')
+    documents = list_documents() if healthy else []
+    st.html(f'<div class="side-section eyebrow">Library &middot; {len(documents)}</div>')
 
-    if st.session_state.doc:
-        doc = st.session_state.doc
-        st.html(f"""
-        <div class="doc-card">
-          <div class="doc-name">{html.escape(doc['filename'])}</div>
-          <div class="mono muted">{doc['chunks']} passages indexed</div>
-        </div>""")
+    if healthy and health.get("indexing_samples"):
+        st.html('<div class="hint">Indexing the sample documents (first start only)…</div>')
+        if st.button("Refresh", use_container_width=True):
+            st.rerun()
 
-    uploaded = st.file_uploader(
-        "Upload a PDF",
+    if st.session_state.flash:
+        st.html(f'<div class="hint ok">{html.escape(st.session_state.flash)}</div>')
+        st.session_state.flash = None
+
+    st.session_state.excluded &= {d["id"] for d in documents}
+    for d in documents:
+        left, right = st.columns([0.86, 0.14], vertical_alignment="center")
+        with left:
+            checked = st.checkbox(
+                stem(d["filename"]),
+                value=d["id"] not in st.session_state.excluded,
+                key=f"use_{d['id']}",
+                help=f"{d['filename']} · {d['pages']} pages · {d['chunks']} passages"
+                     + (" · shared sample" if d["sample"] else ""),
+            )
+            if checked:
+                st.session_state.excluded.discard(d["id"])
+            else:
+                st.session_state.excluded.add(d["id"])
+            meta = f"{d['pages']} pp · {'sample' if d['sample'] else 'yours'}"
+            st.html(f'<div class="doc-meta mono">{meta}</div>')
+        with right:
+            if not d["sample"] and st.button("×", key=f"del_{d['id']}", help="Remove from library"):
+                res = delete_document(d["id"])
+                if not res["ok"]:
+                    st.error(res["detail"])
+                st.rerun()
+
+    uploads = st.file_uploader(
+        "Add PDFs",
         type=["pdf"],
+        accept_multiple_files=True,
         disabled=not healthy,
         label_visibility="collapsed",
+        key=f"uploader_{st.session_state.uploader_key}",
     )
-    if uploaded is not None:
-        if st.button("Index document", type="primary", use_container_width=True):
-            with st.spinner("Reading, chunking and embedding…"):
-                res = upload_pdf(uploaded)
-            if res["ok"]:
-                data = res["data"]
-                st.session_state.doc = {"filename": data["filename"],
-                                        "chunks": data["chunks_created"]}
+    if uploads:
+        if st.button(f"Add {plural(len(uploads), 'document')} to library",
+                     type="primary", use_container_width=True):
+            added, errors = 0, []
+            progress = st.progress(0.0)
+            for i, f in enumerate(uploads):
+                progress.progress(i / len(uploads), text=f"Reading and embedding {f.name}…")
+                res = upload_pdf(f)
+                if res["ok"]:
+                    added += 1
+                else:
+                    errors.append(f"{f.name}: {res['detail']}")
+            progress.empty()
+            for e in errors:
+                st.error(e)
+            if added:
+                st.session_state.flash = f"Added {plural(added, 'document')}."
+                st.session_state.uploader_key += 1
                 st.rerun()
-            else:
-                st.error(res["detail"])
 
     st.html(f"""
     <div class="side-section eyebrow">How answers work</div>
     <ol class="how">
-      <li>Your question is matched against every passage of the document.</li>
-      <li>If no passage clears the <b>{THRESHOLD_PCT}%</b> evidence threshold, PolicyIQ stops and says so.</li>
-      <li>Otherwise the model answers <i>only</i> from those passages and cites their pages.</li>
+      <li>Your question is matched against every passage of the ticked documents.</li>
+      <li>If nothing clears the <b>{THRESHOLD_PCT}%</b> evidence threshold, Sourcewise stops and says so.</li>
+      <li>Otherwise the model answers <i>only</i> from those passages and cites the document and page of each fact.</li>
     </ol>""")
 
     st.html('<div class="side-section"></div>')
@@ -311,30 +376,45 @@ with st.sidebar:
 # ──────────────────────────────────────────────
 st.html("""
 <div class="masthead">
-  <div class="eyebrow">Policy document Q&amp;A</div>
-  <h1>Read the fine print, <em>faster.</em></h1>
-  <p>Upload a policy, contract or quotation and ask about it. Answers are
-  drawn from the document itself and cite the page they came from. If the
-  document doesn't say, neither will PolicyIQ.</p>
+  <div class="eyebrow">Multi-document Q&amp;A &middot; grounded &middot; cited</div>
+  <h1>Ask your documents.<br><em>Check every answer.</em></h1>
+  <p>Add policies, contracts, quotations or reports, then ask across all of
+  them or just one. Every answer cites the document and page it came from,
+  and when the documents don't say, Sourcewise says so instead of guessing.</p>
 </div>
 """)
 
-# Read the input first: the box is pinned to the bottom either way, and
-# knowing whether a question was just asked keeps the suggestions from
-# rendering above it.
-prompt = st.chat_input("Ask about cover, costs, dates, terms, exclusions…")
+in_scope = [d for d in documents if d["id"] not in st.session_state.excluded]
+scope_ids = [d["id"] for d in in_scope]
+
+prompt = st.chat_input(
+    "Ask about cover, costs, dates, terms, differences…" if in_scope
+    else "Tick at least one document in the library to ask a question",
+    disabled=not in_scope,
+)
 if st.session_state.pending:
     prompt, st.session_state.pending = st.session_state.pending, None
 
-# Empty state: suggested questions
+# Empty state: scope line + suggested questions
 if not st.session_state.messages and not prompt:
-    doc = st.session_state.doc
-    use_sample = doc is None or doc["filename"] == SAMPLE_DOC
-    suggestions = SAMPLE_QUESTIONS if use_sample else GENERAL_QUESTIONS
+    if documents:
+        names = ", ".join(stem(d["filename"]) for d in in_scope[:4])
+        more = f" and {len(in_scope) - 4} more" if len(in_scope) > 4 else ""
+        st.html(f'<div class="scope mono">Searching {len(in_scope)} of '
+                f'{plural(len(documents), "document")}: {html.escape(names)}{more}</div>')
+    only_samples = all(d["sample"] for d in in_scope)
+    if only_samples:
+        suggestions = SAMPLE_QUESTIONS
+    elif len(in_scope) == 1:
+        suggestions = [q.replace("each document", "this document").replace(" of each party", "")
+                       for q in GENERAL_QUESTIONS]
+    else:
+        suggestions = GENERAL_QUESTIONS
     st.html('<div class="eyebrow suggest-label">Try asking</div>')
     cols = st.columns(2)
     for i, q in enumerate(suggestions):
-        if cols[i % 2].button(q, key=f"suggest_{i}", use_container_width=True):
+        if cols[i % 2].button(q, key=f"suggest_{i}", use_container_width=True,
+                              disabled=not in_scope):
             st.session_state.pending = q
             st.rerun()
 
@@ -342,18 +422,19 @@ if not st.session_state.messages and not prompt:
 for msg in st.session_state.messages:
     with st.chat_message(msg["role"]):
         if msg["role"] == "user":
-            render_question(msg["content"])
+            render_question(msg["content"], msg.get("scope", ""))
         else:
             render_answer(msg["result"])
 
-if prompt:
-    st.session_state.messages.append({"role": "user", "content": prompt})
+if prompt and scope_ids:
+    scope = f" · {plural(len(scope_ids), 'document')}"
+    st.session_state.messages.append({"role": "user", "content": prompt, "scope": scope})
     with st.chat_message("user"):
-        render_question(prompt)
+        render_question(prompt, scope)
 
     with st.chat_message("assistant"):
-        with st.spinner("Searching the document…"):
-            res = ask_question(prompt)
+        with st.spinner(f"Searching {plural(len(scope_ids), 'document')}…"):
+            res = ask_question(prompt, scope_ids)
         result = res["data"] if res["ok"] else {
             "answer": "", "found": False, "confidence_pct": 0,
             "sources": [], "error": res["detail"],

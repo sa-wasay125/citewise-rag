@@ -1,4 +1,4 @@
-/* PolicyIQ — editorial styling for the Streamlit UI.
+/* Sourcewise — editorial styling for the Streamlit UI.
    Palette: warm paper, ink, one deep-green accent. */
 
 @import url('https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400;1,6..72,500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
@@ -142,7 +142,9 @@ button[kind="primary"]:hover { background: var(--accent) !important; border-colo
 .tier-none .fill { background: var(--brick); }
 
 .pages { text-align: right; }
-.chips { display: flex; gap: 0.35rem; justify-content: flex-end; flex-wrap: wrap; margin-top: 0.4rem; }
+.chips { display: inline-flex; gap: 0.3rem; justify-content: flex-end; flex-wrap: wrap; }
+.cite-row { display: flex; gap: 0.5rem; justify-content: flex-end; align-items: center; margin-top: 0.4rem; }
+.cite-doc { font-family: var(--sans); font-size: 0.8rem; color: var(--ink-2); max-width: 15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip {
   font-family: var(--mono);
   font-size: 0.74rem;
@@ -241,3 +243,17 @@ section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] { padding-
 .how li::marker { font-family: var(--mono); color: var(--muted); font-size: 0.75rem; }
 
 section[data-testid="stSidebar"] [data-testid="stExpander"] details { margin-top: 0; border-top: none; }
+
+/* ── Multi-document library ─────────────────────── */
+section[data-testid="stSidebar"] [data-testid="stCheckbox"] label p { font-size: 0.9rem; font-weight: 500; color: var(--ink); word-break: break-all; }
+section[data-testid="stSidebar"] [data-testid="stCheckbox"] { margin-bottom: -0.55rem; }
+.doc-meta { color: var(--muted); font-size: 0.68rem; padding-left: 1.75rem; margin-bottom: 0.35rem; }
+section[data-testid="stSidebar"] [data-testid="column"]:last-child .stButton button {
+  border: none; background: transparent; color: var(--muted); padding: 0 0.3rem; font-size: 1.05rem; line-height: 1;
+}
+section[data-testid="stSidebar"] [data-testid="column"]:last-child .stButton button:hover { color: var(--brick); background: transparent; }
+.hint { font-size: 0.82rem; color: var(--ink-2); background: var(--card); border: 1px solid var(--rule); border-left: 3px solid var(--amber); padding: 0.45rem 0.7rem; border-radius: 3px; margin: 0.4rem 0 0.6rem; }
+.hint.ok { border-left-color: var(--accent); }
+.scope { color: var(--ink-2); font-size: 0.74rem; background: var(--paper-2); border: 1px solid var(--rule); border-radius: 3px; padding: 0.45rem 0.7rem; margin-bottom: 1.2rem; }
+.src-doc { color: var(--ink); font-weight: 500; font-size: 0.76rem; margin: 1.1rem 0 0.5rem; padding-bottom: 0.25rem; border-bottom: 1px dashed var(--rule-2); }
+.src-doc:first-child { margin-top: 0.2rem; }
