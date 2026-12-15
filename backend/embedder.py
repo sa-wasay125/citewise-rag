@@ -12,10 +12,13 @@ Embedding stage of the RAG pipeline.
     extract -> chunk -> embed -> add to the document library.
 """
 
+import hashlib
+import json
 import os
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import numpy as np
@@ -76,4 +79,55 @@ def index_document(chunks: List[Dict[str, Any]], filename: str, workspace: str) 
     pages = max(c["page_number"] for c in chunks)
     doc = get_library().add(filename, workspace, embeddings, metadata, pages)
     print(f"[OK] Indexed '{filename}' ({len(chunks)} passages) into workspace '{workspace}'")
+    return doc
+
+
+# ──────────────────────────────────────────────
+# PRECOMPUTED SAMPLE EMBEDDINGS
+# ──────────────────────────────────────────────
+# Free hosting restarts the app often (every deploy, after sleeping) and
+# loses the index each time. Re-embedding the samples on a shared CPU takes
+# tens of seconds, so their embeddings ship with the repo instead. Each cache
+# file is keyed by the PDF's bytes, the embedding model and the chunking
+# settings; if any of them changes, the cache is ignored and rebuilt.
+
+def _sample_cache_key(pdf_path: Path) -> str:
+    from backend.utils.file_handler import CHUNK_SIZE, CHUNK_OVERLAP
+
+    digest = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
+    return f"{digest}|{EMBEDDING_MODEL}|{CHUNK_SIZE}|{CHUNK_OVERLAP}"
+
+
+def index_sample(pdf_path: Path, workspace: str, cache_dir: Path) -> Dict[str, Any]:
+    """Index a bundled sample PDF, using its precomputed embeddings when valid."""
+    from backend.rag_pipeline import process_pdf
+    from backend.store import get_library
+
+    cache_file = cache_dir / f"{pdf_path.stem}.npz"
+    key = _sample_cache_key(pdf_path)
+
+    if cache_file.exists():
+        try:
+            with np.load(cache_file, allow_pickle=False) as data:
+                if str(data["key"]) == key:
+                    metadata = json.loads(str(data["metadata"]))
+                    embeddings = data["embeddings"].astype(np.float32)
+                    pages = max(m["page_number"] for m in metadata)
+                    doc = get_library().add(pdf_path.name, workspace, embeddings, metadata, pages)
+                    print(f"[OK] Loaded '{pdf_path.name}' from precomputed embeddings")
+                    return doc
+        except Exception as e:  # corrupt or old-format cache: rebuild it
+            print(f"[!] Ignoring sample cache {cache_file.name}: {e}")
+
+    chunks = process_pdf(str(pdf_path))
+    embeddings, metadata = embed_chunks(chunks)
+    pages = max(c["page_number"] for c in chunks)
+    doc = get_library().add(pdf_path.name, workspace, embeddings, metadata, pages)
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(cache_file, key=np.array(key), embeddings=embeddings,
+                            metadata=np.array(json.dumps(metadata)))
+    except OSError:
+        pass  # read-only deployment: the cache is an optimisation only
+    print(f"[OK] Indexed '{pdf_path.name}' ({len(chunks)} passages) into workspace '{workspace}'")
     return doc

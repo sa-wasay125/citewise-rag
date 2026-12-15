@@ -44,7 +44,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from backend.rag_pipeline import process_pdf
-from backend.embedder import index_document
+from backend.embedder import index_document, index_sample
 from backend.store import get_library, SAMPLES_WORKSPACE
 from backend.answer_engine import generate_answer
 from backend.utils.file_handler import (
@@ -79,7 +79,7 @@ def seed_samples():
             if library.find(pdf.name, SAMPLES_WORKSPACE):
                 continue
             try:
-                index_document(process_pdf(str(pdf)), pdf.name, SAMPLES_WORKSPACE)
+                index_sample(pdf, SAMPLES_WORKSPACE, SAMPLES_DIR / "embeddings")
             except Exception as e:
                 print(f"[!] Could not index sample {pdf.name}: {e}")
     finally:

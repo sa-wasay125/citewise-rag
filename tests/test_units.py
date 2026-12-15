@@ -241,3 +241,29 @@ def test_uncited_answer_keeps_only_supporting_passages():
     ]
     answer = "Skills include LangChain, LangGraph, FastAPI and Docker (resume, p. 2)."
     assert [r["row"] for r in _best_supported(answer, results)] == [0]
+
+
+def test_sample_cache_used_and_stale_cache_rebuilt(tmp_path):
+    import shutil
+    import numpy as np
+    from backend.embedder import index_sample, _sample_cache_key
+    from backend.utils.file_handler import SAMPLES_DIR
+
+    pdf = tmp_path / "services_agreement.pdf"
+    shutil.copy(SAMPLES_DIR / "services_agreement.pdf", pdf)
+    cache_dir = tmp_path / "embeddings"
+
+    first = index_sample(pdf, "test-cache", cache_dir)          # builds the cache
+    cache = cache_dir / "services_agreement.npz"
+    with np.load(cache) as data:
+        assert str(data["key"]) == _sample_cache_key(pdf)
+
+    with np.load(cache) as data:                                  # make it stale
+        parts = dict(data)
+    parts["key"] = np.array("stale")
+    np.savez_compressed(cache, **parts)
+
+    second = index_sample(pdf, "test-cache", cache_dir)          # ignores and rebuilds
+    assert second["chunks"] == first["chunks"]
+    with np.load(cache) as data:
+        assert str(data["key"]) == _sample_cache_key(pdf)
