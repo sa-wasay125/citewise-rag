@@ -10,6 +10,11 @@
   <img src="https://img.shields.io/badge/LLM-Groq-1F5C4A?style=flat-square" alt="Groq">
   <img src="https://img.shields.io/badge/tests-43_passing-1F5C4A?style=flat-square&logo=pytest&logoColor=white" alt="43 tests passing">
   <img src="https://img.shields.io/badge/docker-ready-1F5C4A?style=flat-square&logo=docker&logoColor=white" alt="Docker ready">
+  <a href="https://citewise-rag.streamlit.app"><img src="https://static.streamlit.io/badges/streamlit_badge_black_white.svg" alt="Open in Streamlit"></a>
+</p>
+
+<p align="center">
+  <a href="https://citewise-rag.streamlit.app"><b>▶ Try the live demo</b></a>
 </p>
 
 <p align="center">
@@ -142,7 +147,7 @@ Open **http://localhost:8501**. The three sample documents are indexed on first 
 
 ## Deploy for free
 
-**Streamlit Community Cloud** hosts it for free, straight from this GitHub repository. `streamlit_app.py` runs the API on a background thread inside the Streamlit process, so the whole app is one service:
+The live demo runs at **[citewise-rag.streamlit.app](https://citewise-rag.streamlit.app)**. Uploads there are temporary: free hosting resets when the app restarts. **Streamlit Community Cloud** hosts it for free, straight from this GitHub repository. `streamlit_app.py` runs the API on a background thread inside the Streamlit process, so the whole app is one service:
 
 1. Fork this repository (or use your own copy).
 2. At [share.streamlit.io](https://share.streamlit.io), click **Create app**, pick the repository and branch `main`, and set the main file to `streamlit_app.py`. Under **Advanced settings**, choose Python 3.10.
