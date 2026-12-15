@@ -1,5 +1,5 @@
 # Citewise: API (FastAPI) + UI (Streamlit) in one container.
-# Built for Hugging Face Spaces (free CPU tier), runs anywhere Docker does:
+# Runs anywhere Docker does (Render, Railway, Fly.io, a VM, Hugging Face paid Docker Spaces):
 #   docker build -t citewise .
 #   docker run -p 7860:7860 -e GROQ_API_KEY=... citewise
 FROM python:3.10-slim
@@ -9,7 +9,7 @@ ENV PYTHONUNBUFFERED=1 \
     HF_HOME=/home/user/.cache/huggingface \
     CITEWISE_API_URL=http://127.0.0.1:8000
 
-# Spaces run containers as uid 1000
+# Run as an unprivileged user (uid 1000, as most container hosts expect)
 RUN useradd -m -u 1000 user
 WORKDIR /home/user/app
 

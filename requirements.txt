@@ -1,3 +1,6 @@
+# CPU-only PyTorch: far smaller than the default CUDA build, and no GPU is needed
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.6.0+cpu
 langchain==0.2.16
 langchain-community==0.2.16
 faiss-cpu==1.8.0

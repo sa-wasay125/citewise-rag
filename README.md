@@ -142,24 +142,19 @@ Open **http://localhost:8501**. The three sample documents are indexed on first 
 
 ## Deploy for free
 
-The repository includes a `Dockerfile` that runs the API and the UI in one container, with the embedding model built into the image. **Hugging Face Spaces** runs it on its free CPU tier (2 vCPU, 16 GB RAM):
+**Streamlit Community Cloud** hosts it for free, straight from this GitHub repository. `streamlit_app.py` runs the API on a background thread inside the Streamlit process, so the whole app is one service:
 
-1. Create a Space at [huggingface.co/new-space](https://huggingface.co/new-space) and choose **Docker → Blank**.
-2. In the Space's **Settings → Variables and secrets**, add the secret `GROQ_API_KEY`.
-3. Copy the app into the Space's repository and push. `deploy/README_SPACE.md` becomes the Space's `README.md`, which holds its metadata:
+1. Fork this repository (or use your own copy).
+2. At [share.streamlit.io](https://share.streamlit.io), click **Create app**, pick the repository and branch `main`, and set the main file to `streamlit_app.py`. Under **Advanced settings**, choose Python 3.10.
+3. In the same settings, paste your key into **Secrets**:
 
-```bash
-git clone https://huggingface.co/spaces/<your-username>/citewise space
-mkdir -p space/docs
-cp -r backend frontend deploy .streamlit Dockerfile .dockerignore requirements.txt space/
-cp -r docs/samples space/docs/
-cp deploy/README_SPACE.md space/README.md
-cd space && git add -A && git commit -m "Deploy Citewise" && git push
+```toml
+GROQ_API_KEY = "your-groq-api-key"
 ```
 
-The first build takes about 10 minutes. The app then lives at `https://<your-username>-citewise.hf.space`.
+The first start takes a few minutes while it installs CPU-only PyTorch and downloads the embedding model. After that, every push to `main` redeploys automatically. Run the same single-process app locally with `streamlit run streamlit_app.py`.
 
-Run the same image anywhere with Docker:
+**Docker.** The `Dockerfile` runs the API and UI as two processes in one container, with the embedding model built into the image:
 
 ```bash
 docker build -t citewise .
@@ -310,7 +305,8 @@ Tests that depend on the LLM are skipped, not failed, if Groq is unreachable, so
 │   ├── app.py               Streamlit UI: library sidebar, scoped Q&A
 │   └── style.css            UI styling
 ├── docs/samples/            Three sample PDFs (two are fictional specimens)
-├── deploy/                  Container start script, Hugging Face Space metadata
+├── deploy/start.sh          Container start script (API + UI)
+├── streamlit_app.py         One-process entry point for Streamlit Community Cloud
 ├── Dockerfile               API + UI in one image
 └── tests/                   Integration + unit tests
 ```
@@ -340,7 +336,7 @@ Tests that depend on the LLM are skipped, not failed, if Groq is unreachable, so
 - [ ] **Scanned PDFs** are rejected today. Add OCR (Tesseract) at ingestion.
 - [ ] **Hybrid retrieval.** BM25 alongside dense search, plus a cross-encoder re-ranker, for exact terms like clause numbers.
 - [ ] **Claim-level faithfulness.** Replace phrase-based refusal detection and lexical citation checks with an NLI model.
-- [ ] **Persistent storage on Spaces.** Free Spaces reset on restart, so uploads there are temporary by design.
+- [ ] **Persistent storage.** Free hosting resets on restart, so uploads to the public demo are temporary by design.
 - [ ] **Streaming answers** for long cross-document comparisons.
 
 <details>
@@ -348,7 +344,7 @@ Tests that depend on the LLM are skipped, not failed, if Groq is unreachable, so
 
 | Symptom | Fix |
 |---|---|
-| Answers say "GROQ_API_KEY is not set" | Create `backend/.env` (locally) or add the secret (on Spaces). |
+| Answers say "GROQ_API_KEY is not set" | Create `backend/.env` (locally) or add it under the app's Secrets (Streamlit Cloud). |
 | "The language models are busy" | Every configured model hit its free-tier limit. Wait, or add models to `GROQ_FALLBACK_MODELS`. |
 | UI shows "Backend unreachable" | Start uvicorn first, or fix the API URL under Settings in the sidebar. |
 | Library is empty right after start | The samples are still indexing (about a minute on first start). Click Refresh. |
