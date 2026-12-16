@@ -41,7 +41,9 @@ from backend.retriever import retrieve, expand_context, format_sources
 
 # Without a key the API still starts (upload, search and Gate 1 work); only
 # LLM steps report an error.
-_client = Groq(api_key=GROQ_API_KEY) if GROQ_API_KEY else None
+# max_retries=0: the SDK would otherwise wait out rate limits itself (up to a
+# minute), which _chat avoids by switching to the next model instead.
+_client = Groq(api_key=GROQ_API_KEY, max_retries=0, timeout=60) if GROQ_API_KEY else None
 MODELS = [GROQ_MODEL] + [m for m in GROQ_FALLBACK_MODELS if m != GROQ_MODEL]
 
 NOT_FOUND = "This information was not found in the selected documents."
@@ -60,10 +62,10 @@ RULES
 1. Use only facts stated in the excerpts. Never add anything from your own knowledge, and never guess.
 2. If the excerpts contain information relevant to the question, answer with it, even if it only partly answers the question.
 3. For broad questions (for example "what is covered?" or "summarise the exclusions"), give a well-organised overview of everything relevant, grouped under short headings or bullet points. If the excerpts may not show the complete picture, say so in one short sentence at the end.
-4. When the excerpts come from more than one document, keep the documents apart: say which document each fact comes from, and when the question compares documents, compare them directly (a short table is fine). Never merge facts from different documents into one claim. In prose and headings, refer to a document by its file name (without ".pdf"), never as "Document 1".
+4. When the excerpts come from more than one document, keep the documents apart: say which document each fact comes from, and when the question compares documents, compare them directly (a short table is fine). Never merge facts from different documents into one claim. In prose and headings, refer to a document by its file name (without ".pdf"), never as "Document 1". Unless the question asks about each or all of the documents, leave out a document whose excerpts don't answer the question rather than saying it doesn't specify.
 5. Only if the excerpts contain nothing relevant to the question, reply with exactly this sentence and nothing else: "{not_found}"
 6. Cite every fact with its document number and page in square brackets, like [1, p. 6] or [2, p. 3], placed directly after the fact it supports. Never collect citations in a separate references list. When several consecutive points come from the same page, cite once at the end of that group instead of on every line.
-7. Be concise and precise. Quote exact figures, limits and periods as written.
+7. Be concise and precise. Quote exact figures, limits and periods as written, and when the question asks how or by when, include every deadline and time limit the excerpts state.
 
 EXCERPTS
 {context}
@@ -109,15 +111,18 @@ def _chat(prompt: str, max_tokens: int, temperature: float) -> Tuple[str, str]:
     """
     One chat completion. Returns (text, model id).
 
-    Tries MODELS in order. A short per-minute limit is waited out (Groq says
-    how long); a long one (the daily quota) moves on to the next model.
+    Tries MODELS in order. A rate-limited model is skipped straight away
+    (each model has its own free-tier limits), so a busy minute costs a model
+    switch instead of a long wait. Only if every model is rate-limited does
+    it wait, and only for a short per-minute limit.
     """
     if _client is None:
-        raise LLMUnavailable("GROQ_API_KEY is not set. Add it to backend/.env (or the Space's secrets).")
+        raise LLMUnavailable("GROQ_API_KEY is not set. Add it to backend/.env (or the app's secrets).")
     last_error = None
-    for model in MODELS:
-        extra = {"include_reasoning": False, "reasoning_effort": "low"} if "gpt-oss" in model else {}
-        for _attempt in range(2):
+    shortest_wait = None
+    for round_ in range(2):
+        for model in MODELS:
+            extra = {"include_reasoning": False, "reasoning_effort": "low"} if "gpt-oss" in model else {}
             try:
                 response = _client.chat.completions.create(
                     model=model,
@@ -129,21 +134,22 @@ def _chat(prompt: str, max_tokens: int, temperature: float) -> Tuple[str, str]:
                 text = _normalise(response.choices[0].message.content or "")
                 if text:
                     return text, model
-                break  # empty reply: try the next model
             except RateLimitError as e:
                 last_error = e
                 wait = _retry_after(e)
-                if wait > 60:
-                    break  # daily quota: next model
-                print(f"[!] {model} rate limited, retrying in {wait:.0f}s")
-                time.sleep(wait)
+                shortest_wait = wait if shortest_wait is None else min(shortest_wait, wait)
+                print(f"[!] {model} rate limited ({wait:.0f}s), trying the next model")
             except Exception as e:  # model retired, network error...
                 last_error = e
-                break
-        print(f"[!] {model} unavailable, trying the next model")
+                print(f"[!] {model} unavailable ({type(e).__name__}), trying the next model")
+        # Every model failed this round. Wait once for a short per-minute limit.
+        if round_ == 0 and shortest_wait is not None and shortest_wait <= 20:
+            time.sleep(shortest_wait)
+            continue
+        break
     if isinstance(last_error, RateLimitError):
         raise LLMUnavailable(
-            "The language models are busy (free-tier rate limit). Please try again later.")
+            "The language models are busy (free-tier rate limit). Please try again in a minute.")
     raise LLMUnavailable(f"The language model call failed: {last_error}")
 
 

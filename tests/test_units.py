@@ -267,3 +267,30 @@ def test_sample_cache_used_and_stale_cache_rebuilt(tmp_path):
     assert second["chunks"] == first["chunks"]
     with np.load(cache) as data:
         assert str(data["key"]) == _sample_cache_key(pdf)
+
+
+def test_rate_limited_model_is_skipped_without_waiting(monkeypatch):
+    import time
+    import httpx
+    from types import SimpleNamespace
+    from groq import RateLimitError
+    import backend.answer_engine as ae
+
+    request = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    limited = RateLimitError("rate limited", body=None,
+                             response=httpx.Response(429, headers={"retry-after": "45"}, request=request))
+    calls = []
+
+    def create(model, **_):
+        calls.append(model)
+        if model == ae.MODELS[0]:
+            raise limited
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="ok [1, p. 2]"))])
+
+    fake = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setattr(ae, "_client", fake)
+    monkeypatch.setattr(time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("must not wait")))
+
+    text, model = ae._chat("prompt", max_tokens=10, temperature=0)
+    assert (text, model) == ("ok [1, p. 2]", ae.MODELS[1])
+    assert calls == ae.MODELS[:2]

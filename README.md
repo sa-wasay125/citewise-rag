@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Streamlit-1.38-1F5C4A?style=flat-square&logo=streamlit&logoColor=white" alt="Streamlit">
   <img src="https://img.shields.io/badge/vector_store-FAISS-1F5C4A?style=flat-square" alt="FAISS">
   <img src="https://img.shields.io/badge/LLM-Groq-1F5C4A?style=flat-square" alt="Groq">
-  <img src="https://img.shields.io/badge/tests-43_passing-1F5C4A?style=flat-square&logo=pytest&logoColor=white" alt="43 tests passing">
+  <img src="https://img.shields.io/badge/tests-45_passing-1F5C4A?style=flat-square&logo=pytest&logoColor=white" alt="45 tests passing">
   <img src="https://img.shields.io/badge/docker-ready-1F5C4A?style=flat-square&logo=docker&logoColor=white" alt="Docker ready">
   <a href="https://citewise-rag.streamlit.app"><img src="https://static.streamlit.io/badges/streamlit_badge_black_white.svg" alt="Open in Streamlit"></a>
 </p>
@@ -107,6 +107,8 @@ End-to-end through the API, on one mixed library of **five documents**: the thre
 | Off-topic | *"Who is the CEO of Apple?"*, *"What is the price of bitcoin today?"* | **4 / 4** refused |
 
 **20 / 20 as expected**, both with the main model (`qwen3.8-27b`) and in a second run answered entirely by the fallback (`gpt-oss-120b`, after the main model's daily quota ran out). A pass requires the right `found` value *and* the exact set of cited documents. Off-topic questions scored 37–50%; all but one stopped at Gate 1 without an LLM call, and the remaining one was refused by Gate 2. A spot check of every numeric citation in two long answers against the PDFs found no wrong pages.
+
+**Fact check (latest run).** A second suite of 20 questions on the three bundled samples also checks the *content*: each answer must contain the exact figures from the PDFs (e.g. grace period **15 days**, dental limit **USD 500**, uptime **99.9%**, claim deadlines **48 hours** and **30 days**). Result: **20 / 20**, median response **0.9 s**, slowest **3.4 s**. A rate-limited model is now skipped instantly for the next one instead of waited out, which cut the slowest answer from 53 s.
 
 ---
 
@@ -279,7 +281,7 @@ Set in `backend/.env` (or as environment variables / Space secrets). Relative pa
 pytest -v
 ```
 
-43 tests, run against a **temporary library** (see `tests/conftest.py`), so they never touch your own documents.
+45 tests, run against a **temporary library** (see `tests/conftest.py`), so they never touch your own documents.
 
 | Area | Covered |
 |---|---|
