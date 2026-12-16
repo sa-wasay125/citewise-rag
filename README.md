@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Streamlit-1.38-1F5C4A?style=flat-square&logo=streamlit&logoColor=white" alt="Streamlit">
   <img src="https://img.shields.io/badge/vector_store-FAISS-1F5C4A?style=flat-square" alt="FAISS">
   <img src="https://img.shields.io/badge/LLM-Groq-1F5C4A?style=flat-square" alt="Groq">
-  <img src="https://img.shields.io/badge/tests-45_passing-1F5C4A?style=flat-square&logo=pytest&logoColor=white" alt="45 tests passing">
+  <img src="https://img.shields.io/badge/tests-47_passing-1F5C4A?style=flat-square&logo=pytest&logoColor=white" alt="47 tests passing">
   <img src="https://img.shields.io/badge/docker-ready-1F5C4A?style=flat-square&logo=docker&logoColor=white" alt="Docker ready">
   <a href="https://citewise-rag.streamlit.app"><img src="https://static.streamlit.io/badges/streamlit_badge_black_white.svg" alt="Open in Streamlit"></a>
 </p>
@@ -65,7 +65,7 @@ Policies, contracts and quotations are long, and the answer to a real question i
 | **A document library** | Upload several PDFs (policies, contracts, quotations, reports, CVs). Three sample documents are built in. Tick which ones a question should search. |
 | **Cross-document answers** | *"How do I make a claim under each policy?"* gets one answer per document, kept apart and each fact cited. Comparisons can come back as a table. |
 | **Scoped questions** | Name a document (*"in the travel policy…"*) or tick only that one, and nothing else is searched. |
-| **Verified citations** | Each `[document, page]` is checked against the passages it claims to come from. A wrong page number is corrected and the answer says so. |
+| **Verified citations** | Each `[document, page]` is checked against the passages it claims to come from. A wrong page number is corrected, every figure must appear on a cited page, and the answer says when anything was fixed. |
 | **Honest refusals** | Two independent gates stop answers that the documents don't support. |
 | **Private by default** | Each browser session gets its own workspace. Uploads are invisible to other visitors, and removing a document deletes the file. |
 | **Built for a free tier** | Answer cache, automatic model fallback and selective query expansion keep it running on Groq's free quota. |
@@ -90,7 +90,7 @@ Policies, contracts and quotations are long, and the answer to a real question i
 | **Expand** | For weaker matches (< 70%), the LLM rewrites the question into four searches in document vocabulary (*"scope of cover"*, *"benefits payable"*). This finds the sections that answer broad questions. The rewrites only steer the search. | `answer_engine.py` |
 | **Answer** | Up to 12 passages, interleaved fairly across documents and labelled `[Document N \| Page P]`, go to the LLM with strict rules: excerpts only, keep documents apart, cite every fact. | `answer_engine.py` |
 | **Gate 2 · check** | If the model declines (related text was found, but it doesn't answer the question), the response is marked `found: false` with no sources. | `answer_engine.py` |
-| **Verify** | Each citation is checked against the claim it follows. Sources are cut down to the passages whose wording the answer actually uses. | `answer_engine.py` |
+| **Verify** | Each citation is checked against the claim it follows, and each figure in the claim against the cited pages. Sources are cut down to the passages whose wording the answer actually uses. | `answer_engine.py` |
 
 ---
 
@@ -108,7 +108,7 @@ End-to-end through the API, on one mixed library of **five documents**: the thre
 
 **20 / 20 as expected**, both with the main model (`qwen3.8-27b`) and in a second run answered entirely by the fallback (`gpt-oss-120b`, after the main model's daily quota ran out). A pass requires the right `found` value *and* the exact set of cited documents. Off-topic questions scored 37–50%; all but one stopped at Gate 1 without an LLM call, and the remaining one was refused by Gate 2. A spot check of every numeric citation in two long answers against the PDFs found no wrong pages.
 
-**Fact check (latest run).** A second suite of 20 questions on the three bundled samples also checks the *content*: each answer must contain the exact figures from the PDFs (e.g. grace period **15 days**, dental limit **USD 500**, uptime **99.9%**, claim deadlines **48 hours** and **30 days**). Result: **20 / 20**, median response **0.9 s**, slowest **3.4 s**. A rate-limited model is now skipped instantly for the next one instead of waited out, which cut the slowest answer from 53 s.
+**Fact check (latest run).** A second suite of 20 questions on the three bundled samples also checks the *content*: each answer must contain the exact figures from the PDFs (e.g. grace period **15 days**, dental limit **USD 500**, uptime **99.9%**, claim deadlines **48 hours** and **30 days**). Result: **20 / 20**, median response **0.9 s**, slowest **3.4 s**; and **20 / 20** again in a rerun answered by the fallback model after the main model's daily quota ran out. A rate-limited model is now skipped instantly for the next one instead of waited out, which cut the slowest answer from 53 s.
 
 ---
 
@@ -281,7 +281,7 @@ Set in `backend/.env` (or as environment variables / Space secrets). Relative pa
 pytest -v
 ```
 
-45 tests, run against a **temporary library** (see `tests/conftest.py`), so they never touch your own documents.
+47 tests, run against a **temporary library** (see `tests/conftest.py`), so they never touch your own documents.
 
 | Area | Covered |
 |---|---|
@@ -290,7 +290,7 @@ pytest -v
 | Query validation | empty, whitespace, too long, missing field, unknown document ids |
 | Hallucination gate | an off-topic question is refused with no sources |
 | Multi-document | the right document is cited; scope limits the search; a cross-document question cites both policies |
-| Citations | parsing every citation style, readable rewriting, wrong-page correction, supporting-passage selection |
+| Citations | parsing every citation style, readable rewriting, wrong-page correction, figure-to-page checks, supporting-passage selection |
 | Robustness | answer cache, model-output normalisation, named-document detection, store persistence |
 
 Tests that depend on the LLM are skipped, not failed, if Groq is unreachable, so the retrieval pipeline is always verified.
@@ -329,6 +329,8 @@ Tests that depend on the LLM are skipped, not failed, if Groq is unreachable, so
 **An embedding model chosen by measurement.** The first version used `all-MiniLM-L6-v2`. On a real quotation it scored the in-scope *"what is covered"* at 19%, *lower* than the off-topic *"Who is the CEO of Apple?"* scored on the sample policy (24%), so no threshold could separate them. `bge-base-en-v1.5` with its query instruction puts relevant questions at ≥ 46% and off-topic ones mostly below 45%, and Gate 2 catches the rest.
 
 **Don't trust the model's page numbers.** In testing, a fallback model cited the right fact with the wrong page. Each citation is now checked against the claim before it. Passages are scored on the words they share with that claim, weighted by squared inverse frequency, so specific terms like *"ambulance"* or *"1,500"* count and boilerplate like *"policy"* or *"insured"* barely does. A clearly better-supported page replaces the cited one, and the same scoring trims the source list to the passages actually used.
+
+**Figures need their own check.** Word overlap alone once cited a USD 5,000 limit to the page describing the cover's conditions, because the sentence borrowed more words from there; the figure itself is in the schedule table on page 1. Now every number in a claim must appear on a cited page, and if it appears only on another retrieved page of the same document, that page is added (`[travel, pp. 1, 2]`). A check of 73 cited figures across eight broad and cross-document answers found none on the wrong page.
 
 **Refuse cheaply, then refuse carefully.** Gate 1 is a single comparison on the user's own question, never on the LLM's rewrites. Gate 2 counts only a genuine refusal, so a good partial answer that notes a missing detail isn't thrown away.
 

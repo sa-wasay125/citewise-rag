@@ -294,3 +294,31 @@ def test_rate_limited_model_is_skipped_without_waiting(monkeypatch):
     text, model = ae._chat("prompt", max_tokens=10, temperature=0)
     assert (text, model) == ("ok [1, p. 2]", ae.MODELS[1])
     assert calls == ae.MODELS[:2]
+
+
+def test_figure_on_another_page_is_added_to_the_citation():
+    # The figure comes from the schedule (p. 1), the condition from the wording (p. 2).
+    results = [
+        {"row": 0, "label": 1, "page_number": 1,
+         "text": "Schedule of benefits: Trip cancellation and curtailment USD 5,000. Baggage USD 2,500."},
+        {"row": 1, "label": 1, "page_number": 2,
+         "text": "Cancellation cover starts on the date you buy this policy. You must notify the travel provider."},
+    ]
+    answer = ("Trip cancellation and curtailment up to USD 5,000; cover starts on the purchase "
+              "date and you must notify the travel provider [1, p. 2].")
+    fixed, n = _verify_citations(answer, results)
+    assert n == 1
+    assert fixed.endswith("[1, p. 1; 1, p. 2].")
+    # Displayed as one reference with both pages.
+    from backend.answer_engine import _readable_citations
+    assert _readable_citations(fixed, [{"label": 1, "filename": "travel.pdf"},
+                                       {"label": 2, "filename": "other.pdf"}]).endswith("[travel, pp. 1, 2].")
+
+
+def test_figure_already_on_cited_page_needs_no_change():
+    results = [
+        {"row": 0, "label": 1, "page_number": 1, "text": "Dental treatment limit USD 500 per person."},
+        {"row": 1, "label": 1, "page_number": 2, "text": "Emergency dental treatment for sudden pain is covered up to USD 500."},
+    ]
+    answer = "Emergency dental treatment for sudden pain is covered up to USD 500 [1, p. 2]."
+    assert _verify_citations(answer, results) == (answer, 0)

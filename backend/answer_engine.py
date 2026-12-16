@@ -305,6 +305,35 @@ def _best_supported(answer: str, results: List[Dict[str, Any]]) -> List[Dict[str
     return [r for sc, r in scored if sc >= 0.5 * best]
 
 
+def _pages_for_figures(figures: Set[str], pairs: List[Tuple[int, int]],
+                       results: List[Dict[str, Any]]) -> List[Tuple[int, int]]:
+    """
+    (label, page) pairs to add so every figure in a claim is on a cited page.
+
+    A figure counts as "on a page" if a retrieved passage from that page
+    contains it. Figures found on no retrieved page, or already on a cited
+    page, need nothing. A missing figure is credited to the page holding the
+    most of the missing figures (ties: the lowest page), within the documents
+    the citation already names.
+    """
+    labels = {l for l, _ in pairs}
+    on_page: Dict[Tuple[int, int], Set[str]] = {}
+    for r in results:
+        if r["label"] in labels:
+            key = (r["label"], r["page_number"])
+            on_page.setdefault(key, set()).update(t for t in _tokens(r["text"]) if t[0].isdigit())
+    covered = set().union(*(on_page.get(p, set()) for p in pairs))
+    missing = {f for f in figures if f not in covered and any(f in v for v in on_page.values())}
+    added: List[Tuple[int, int]] = []
+    while missing:
+        best = max(sorted(on_page), key=lambda k: len(on_page[k] & missing))
+        if not on_page[best] & missing:
+            break
+        added.append(best)
+        missing -= on_page[best]
+    return added
+
+
 def _verify_citations(answer: str, results: List[Dict[str, Any]]) -> Tuple[str, int]:
     """
     Check every [doc, page] citation against the claim it follows.
@@ -317,7 +346,13 @@ def _verify_citations(answer: str, results: List[Dict[str, Any]]) -> Tuple[str, 
     Only unambiguous citations are checked: the citation must close its
     claim (nothing but punctuation after it on the line, so "[1, p. 3] for
     the deadlines" style references are left alone) and the claim must have
-    at least 4 content words. Returns (answer, number of corrected citations).
+    at least 4 content words.
+
+    Figures get a stricter check: every number in the claim must appear on a
+    cited page. If one appears only on another retrieved page of the same
+    document (a limit from a schedule table, say, quoted next to a condition
+    from the wording), that page is added to the citation.
+    Returns (answer, number of corrected citations).
     """
     weight = _rarity_weights(results)
     fixes = 0
@@ -328,7 +363,9 @@ def _verify_citations(answer: str, results: List[Dict[str, Any]]) -> Tuple[str, 
         line_end = answer.find("\n", m.end())
         trailing = answer[m.end(): line_end if line_end != -1 else len(answer)]
         trailing = _CITATION.split(trailing)[0] if _CITATION.search(trailing) else trailing
-        if len(claim) < 4 or len(trailing.strip(" .,;:)*_")) > 0:
+        closes_claim = len(trailing.strip(" .,;:)*_")) == 0
+        figures = {t for t in claim if t[0].isdigit()} if closes_claim else set()
+        if len(claim) < 4 or not closes_claim:
             claim = set()  # ambiguous: leave this citation as written
         pairs = _parse_citation(m.group(1))
         new_pairs = []
@@ -346,6 +383,12 @@ def _verify_citations(answer: str, results: List[Dict[str, Any]]) -> Tuple[str, 
                 page = best_page
             if (label, page) not in new_pairs:
                 new_pairs.append((label, page))
+        if figures and new_pairs:
+            added = _pages_for_figures(figures, new_pairs, results)
+            if added:
+                print(f"[i] Citation extended for figures: {added}")
+                fixes += 1
+                new_pairs = sorted(set(new_pairs) | set(added))
         out.append(answer[last:m.start()])
         if pairs and new_pairs != pairs:
             out.append("[" + "; ".join(f"{l}, p. {pg}" for l, pg in new_pairs) + "]")
