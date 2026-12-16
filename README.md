@@ -157,7 +157,7 @@ The live demo runs at **[citewise-rag.streamlit.app](https://citewise-rag.stream
 GROQ_API_KEY = "your-groq-api-key"
 ```
 
-The first start takes a few minutes while it installs CPU-only PyTorch and downloads the embedding model. After that, every push to `main` redeploys automatically. Free apps sleep after a stretch with no visitors, so a scheduled GitHub Action (`.github/workflows/keep-awake.yml`) opens the demo in a headless browser every 3 hours to keep it awake and warm. Run the same single-process app locally with `streamlit run streamlit_app.py`.
+The first start takes a few minutes while it installs CPU-only PyTorch and downloads the embedding model. After that, every push to `main` redeploys automatically. Free apps sleep after a stretch with no visitors, so a scheduled GitHub Action (`.github/workflows/keep-awake.yml`) opens the demo in a headless browser every hour to keep it awake and warm. Run the same single-process app locally with `streamlit run streamlit_app.py`.
 
 **Docker.** The `Dockerfile` runs the API and UI as two processes in one container, with the embedding model built into the image:
 
