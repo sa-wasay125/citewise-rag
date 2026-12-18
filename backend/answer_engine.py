@@ -56,6 +56,10 @@ Return only the queries, one per line, with no numbering or extra text.
 
 Question: {question}"""
 
+TRANSLATE_PROMPT = """Translate this question into English for searching English documents. Keep numbers, names and defined terms. Return only the translation.
+
+Question: {question}"""
+
 ANSWER_PROMPT = """You are Citewise. You answer questions using ONLY the document excerpts below. The excerpts may come from one or several documents; each is labelled with its document number and page.
 
 RULES
@@ -65,7 +69,8 @@ RULES
 4. When the excerpts come from more than one document, keep the documents apart: say which document each fact comes from, and when the question compares documents, compare them directly (a short table is fine). Never merge facts from different documents into one claim. In prose and headings, refer to a document by its file name (without ".pdf"), never as "Document 1". Unless the question asks about each or all of the documents, leave out a document whose excerpts don't answer the question rather than saying it doesn't specify.
 5. Only if the excerpts contain nothing relevant to the question, reply with exactly this sentence and nothing else: "{not_found}"
 6. Cite every fact with its document number and page in square brackets, like [1, p. 6] or [2, p. 3], placed directly after the fact it supports. Never collect citations in a separate references list. When several consecutive points come from the same page, cite once at the end of that group instead of on every line.
-7. Be concise and precise. Quote exact figures, limits and periods as written, and when the question asks how or by when, include every deadline and time limit the excerpts state.
+7. Be concise and precise. Quote exact figures, limits and periods as written, and when the question asks how or by when, include every deadline and time limit the excerpts state. When a figure depends on a band or tier (for example an availability range or an age band), give every band the question covers, not just the nearest one.
+8. Answer in the language of the question, keeping figures, defined terms and citations exactly as in the excerpts.
 
 EXCERPTS
 {context}
@@ -104,17 +109,35 @@ def _normalise(text: str) -> str:
     text = _THINK_BLOCK.sub("", text)
     text = text.replace("\u3010", "[").replace("\u3011", "]")      # 【 】 (gpt-oss style)
     text = text.replace("\u202f", " ").replace("\u00a0", " ")      # narrow / no-break spaces
+    text = re.sub("[\u2010\u2011]", "-", text)                      # "15‑day" -> "15-day"
+    text = re.sub(r"(?<=\d) %", "%", text)                          # "50 %" -> "50%"
     return text.strip()
+
+
+SHORT_WAIT = 8  # seconds worth waiting for the preferred model
+SHORTENED_NOTE = "*(Answer shortened. Ask about one document or topic for the full detail.)*"
+
+
+def _trim_truncated(text: str) -> str:
+    """Cut a reply that hit max_tokens back to its last complete line."""
+    cut = text.rfind("\n")
+    if cut > len(text) // 2:
+        text = text[:cut].rstrip()
+    return f"{text}\n\n{SHORTENED_NOTE}"
 
 
 def _chat(prompt: str, max_tokens: int, temperature: float) -> Tuple[str, str]:
     """
     One chat completion. Returns (text, model id).
 
-    Tries MODELS in order. A rate-limited model is skipped straight away
-    (each model has its own free-tier limits), so a busy minute costs a model
-    switch instead of a long wait. Only if every model is rate-limited does
-    it wait, and only for a short per-minute limit.
+    Tries MODELS in order. A rate-limited model is waited for only if its
+    limit clears within SHORT_WAIT seconds (keeping the strongest model);
+    otherwise the next model is tried straight away, since each has its own
+    free-tier limits. Only if every model is rate-limited does it wait once
+    more, for a per-minute limit of up to 20 s.
+
+    A reply cut off by max_tokens is trimmed to its last complete line and
+    marked as shortened, so an answer never ends mid-sentence.
     """
     if _client is None:
         raise LLMUnavailable("GROQ_API_KEY is not set. Add it to backend/.env (or the app's secrets).")
@@ -123,25 +146,36 @@ def _chat(prompt: str, max_tokens: int, temperature: float) -> Tuple[str, str]:
     for round_ in range(2):
         for model in MODELS:
             extra = {"include_reasoning": False, "reasoning_effort": "low"} if "gpt-oss" in model else {}
-            try:
-                response = _client.chat.completions.create(
-                    model=model,
-                    messages=[{"role": "user", "content": prompt}],
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    **extra,
-                )
-                text = _normalise(response.choices[0].message.content or "")
-                if text:
-                    return text, model
-            except RateLimitError as e:
-                last_error = e
-                wait = _retry_after(e)
-                shortest_wait = wait if shortest_wait is None else min(shortest_wait, wait)
-                print(f"[!] {model} rate limited ({wait:.0f}s), trying the next model")
-            except Exception as e:  # model retired, network error...
-                last_error = e
-                print(f"[!] {model} unavailable ({type(e).__name__}), trying the next model")
+            for attempt in range(2):
+                try:
+                    response = _client.chat.completions.create(
+                        model=model,
+                        messages=[{"role": "user", "content": prompt}],
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        **extra,
+                    )
+                    choice = response.choices[0]
+                    text = _normalise(choice.message.content or "")
+                    if text and getattr(choice, "finish_reason", None) == "length":
+                        text = _trim_truncated(text)
+                    if text:
+                        return text, model
+                    break  # empty reply: next model
+                except RateLimitError as e:
+                    last_error = e
+                    wait = _retry_after(e)
+                    if attempt == 0 and wait <= SHORT_WAIT:
+                        print(f"[!] {model} rate limited for {wait:.0f}s, waiting")
+                        time.sleep(wait)
+                        continue
+                    shortest_wait = wait if shortest_wait is None else min(shortest_wait, wait)
+                    print(f"[!] {model} rate limited ({wait:.0f}s), trying the next model")
+                    break
+                except Exception as e:  # model retired, network error...
+                    last_error = e
+                    print(f"[!] {model} unavailable ({type(e).__name__}), trying the next model")
+                    break
         # Every model failed this round. Wait once for a short per-minute limit.
         if round_ == 0 and shortest_wait is not None and shortest_wait <= 20:
             time.sleep(shortest_wait)
@@ -151,6 +185,29 @@ def _chat(prompt: str, max_tokens: int, temperature: float) -> Tuple[str, str]:
         raise LLMUnavailable(
             "The language models are busy (free-tier rate limit). Please try again in a minute.")
     raise LLMUnavailable(f"The language model call failed: {last_error}")
+
+
+_ENGLISH_FUNCTION_WORDS = {
+    "the", "is", "are", "was", "what", "which", "who", "how", "when", "where", "why",
+    "of", "for", "to", "in", "on", "and", "or", "does", "do", "can", "my", "this",
+    "that", "it", "be", "with", "under", "a", "an", "if", "any", "there", "i",
+}
+
+
+def _looks_non_english(question: str) -> bool:
+    """A question of 3+ words with no common English function word."""
+    words = re.findall(r"[^\W\d_]+", question.lower())
+    return len(words) >= 3 and not (set(words) & _ENGLISH_FUNCTION_WORDS)
+
+
+def _translate(question: str) -> str:
+    """English rendering of a non-English question, or "" if that fails."""
+    try:
+        text, _ = _chat(TRANSLATE_PROMPT.format(question=question), max_tokens=120, temperature=0)
+        return text.strip().strip('"').splitlines()[0].strip()
+    except Exception as e:
+        print(f"[!] Translation skipped: {e}")
+        return ""
 
 
 def _expand_query(question: str, n: int = 4) -> List[str]:
@@ -208,13 +265,29 @@ def _cited_pages(answer: str) -> List[int]:
     return sorted({p for _, p in _cited(answer, single_document=True)})
 
 
-def _readable_citations(answer: str, documents: List[Dict[str, Any]]) -> str:
-    """Rewrite [1, p. 6] as [travel_insurance_policy, p. 6] for display."""
+_BARE_PAGES = re.compile(r"^\s*(?:p{1,2}\.?|pages?)\s*([\d\s,–\-and&]+)$", re.IGNORECASE)
+
+
+def _readable_citations(answer: str, documents: List[Dict[str, Any]],
+                        name_documents: bool = None) -> str:
+    """
+    Rewrite [1, p. 6] as [travel_insurance_policy, p. 6] for display.
+
+    Citations name the document unless only one document was searched
+    (`name_documents` False). A bare "[p. 6]" the model wrote when all its
+    excerpts came from one document gets that document's name too, so a
+    reader who searched several documents can always tell which one is meant.
+    """
     names = {d["label"]: os.path.splitext(d["filename"])[0] for d in documents}
-    single = len(documents) == 1  # one document: "[p. 6]" is enough
+    if name_documents is None:
+        name_documents = len(documents) > 1
+    single = not name_documents
 
     def repl(m):
         pairs = _parse_citation(m.group(1))
+        bare = _BARE_PAGES.match(m.group(1))
+        if not pairs and bare and len(documents) == 1:
+            pairs = [(documents[0]["label"], p) for p in _page_numbers(bare.group(1))]
         if not pairs or any(l not in names for l, _ in pairs):
             return m.group(0)
         by_doc: Dict[int, List[int]] = {}
@@ -409,6 +482,10 @@ def _tidy(answer: str, documents: List[Dict[str, Any]]) -> str:
     answer = re.sub(r"\s*\((?:document|doc\.?)\s*\d+\)", "", answer, flags=re.IGNORECASE)
     answer = re.sub(r"\bDocument (\d+)\b",
                     lambda m: names.get(int(m.group(1)), m.group(0)), answer)
+    # "Document 2 – name.pdf" became "name – name": keep one
+    for stem in set(names.values()):
+        e = re.escape(stem)
+        answer = re.sub(rf"\b{e}\s*(?:[–—:-]\s*|\(\s*){e}\b\)?", stem, answer)
     # "...date**[p. 3]" -> "...date** [p. 3]"
     return re.sub(r"(?<=\S)\[(?=(?:[^\[\]]*, )?pp?\. \d)", " [", answer)
 
@@ -475,9 +552,20 @@ def generate_answer(query: str, doc_ids: List[str]) -> Dict[str, Any]:
 def _generate(query: str, doc_ids: List[str]) -> Dict[str, Any]:
     # Step 1 — Retrieve for the user's own question
     retrieval = retrieve(query, doc_ids)
+    search_query = query
+
+    # The embedding model is English-only: a question in another language
+    # that misses Gate 1 is searched again in English (one extra LLM call,
+    # spent only on such questions). The answer stays in the user's language.
+    if not retrieval["found"] and _looks_non_english(query):
+        english = _translate(query)
+        if english and english.lower() != query.lower():
+            retry = retrieve(english, doc_ids)
+            if retry["top_score"] > retrieval["top_score"]:
+                retrieval, search_query = retry, english
     confidence_pct = int(retrieval["top_score"] * 100)
 
-    # Step 2 — Gate 1: no LLM call unless the documents have evidence
+    # Step 2 — Gate 1: no answer unless the documents have evidence
     if not retrieval["found"]:
         return _refusal(query, confidence_pct, retrieval.get("reason", ""))
 
@@ -485,14 +573,14 @@ def _generate(query: str, doc_ids: List[str]) -> Dict[str, Any]:
         # Step 3 — Widen the context with document-style rephrasings, unless
         # the question already matched strongly (saves an LLM call)
         if retrieval["top_score"] < EXPAND_BELOW:
-            retrieval = expand_context(retrieval, _expand_query(query))
+            retrieval = expand_context(retrieval, _expand_query(search_query))
 
         # Step 4 — Grounded answer
         raw_answer, model = _chat(
             ANSWER_PROMPT.format(
                 context=retrieval["context"], question=query, not_found=NOT_FOUND
             ),
-            max_tokens=900,
+            max_tokens=1600,
             temperature=0.1,
         )
     except LLMUnavailable as e:
@@ -519,7 +607,8 @@ def _generate(query: str, doc_ids: List[str]) -> Dict[str, Any]:
 
     return {
         "question":       query,
-        "answer":         _tidy(_readable_citations(raw_answer, documents), documents),
+        "answer":         _tidy(_readable_citations(raw_answer, documents,
+                                                name_documents=len(doc_ids) > 1), documents),
         "found":          True,
         "confidence_pct": confidence_pct,
         "sources":        format_sources(used),

@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Streamlit-1.38-1F5C4A?style=flat-square&logo=streamlit&logoColor=white" alt="Streamlit">
   <img src="https://img.shields.io/badge/vector_store-FAISS-1F5C4A?style=flat-square" alt="FAISS">
   <img src="https://img.shields.io/badge/LLM-Groq-1F5C4A?style=flat-square" alt="Groq">
-  <img src="https://img.shields.io/badge/tests-47_passing-1F5C4A?style=flat-square&logo=pytest&logoColor=white" alt="47 tests passing">
+  <img src="https://img.shields.io/badge/tests-52_passing-1F5C4A?style=flat-square&logo=pytest&logoColor=white" alt="52 tests passing">
   <img src="https://img.shields.io/badge/docker-ready-1F5C4A?style=flat-square&logo=docker&logoColor=white" alt="Docker ready">
   <a href="https://citewise-rag.streamlit.app"><img src="https://static.streamlit.io/badges/streamlit_badge_black_white.svg" alt="Open in Streamlit"></a>
 </p>
@@ -108,7 +108,21 @@ End-to-end through the API, on one mixed library of **five documents**: the thre
 
 **20 / 20 as expected**, both with the main model (`qwen3.8-27b`) and in a second run answered entirely by the fallback (`gpt-oss-120b`, after the main model's daily quota ran out). A pass requires the right `found` value *and* the exact set of cited documents. Off-topic questions scored 37–50%; all but one stopped at Gate 1 without an LLM call, and the remaining one was refused by Gate 2. A spot check of every numeric citation in two long answers against the PDFs found no wrong pages.
 
-**Fact check (latest run).** A second suite of 20 questions on the three bundled samples also checks the *content*: each answer must contain the exact figures from the PDFs (e.g. grace period **15 days**, dental limit **USD 500**, uptime **99.9%**, claim deadlines **48 hours** and **30 days**). Result: **20 / 20**, median response **0.9 s**, slowest **3.4 s**; and **20 / 20** again in a rerun answered by the fallback model after the main model's daily quota ran out. A rate-limited model is now skipped instantly for the next one instead of waited out, which cut the slowest answer from 53 s.
+**Fact check (latest run).** A second suite of 20 questions on the three bundled samples also checks the *content*: each answer must contain the exact figures from the PDFs (e.g. grace period **15 days**, dental limit **USD 500**, uptime **99.9%**, claim deadlines **48 hours** and **30 days**). Result: **20 / 20**, median response **0.9 s**, slowest **3.4 s**; and **20 / 20** again in a rerun answered by the fallback model after the main model's daily quota ran out. A rate-limited model is waited for only if its limit clears within 8 s; otherwise the next model answers at once, which cut the slowest answer from 53 s.
+
+**Live-site audit.** A browser script drives the deployed app end to end: the suggested questions (with fact checks), an off-topic question, a question in Spanish, a long question, uploading a PDF, asking about it and removing it, while watching for error boxes and browser console errors. It found and led to these fixes:
+
+| Found | Fix |
+|---|---|
+| Long comparisons cut off mid-table at the token limit | Higher limit; a reply that still runs out is trimmed to its last complete line and marked as shortened |
+| Citations shown as a bare `[p. 3]` when several documents were searched | Citations always name the document unless only one was searched |
+| *"Below 99% uptime"* answered with one band (25%) and not the 50% band below 95% | Prompt: give every band or tier the question covers |
+| Questions in other languages refused (English-only embeddings) | Below the threshold, a non-English question is translated for the search only; the answer comes back in the user's language |
+| Headings like *"services_agreement – services_agreement"* | Repeated document names collapsed |
+| Questions over 500 characters typed, then rejected | The input box stops at 500 characters |
+| The API address was editable by any visitor (the server would call any URL) | Locked and hidden on the hosted app (`CITEWISE_LOCK_API_URL`) |
+
+The only console errors left come from Streamlit Cloud's own page wrapper, not the app.
 
 ---
 
@@ -281,7 +295,7 @@ Set in `backend/.env` (or as environment variables / Space secrets). Relative pa
 pytest -v
 ```
 
-47 tests, run against a **temporary library** (see `tests/conftest.py`), so they never touch your own documents.
+52 tests, run against a **temporary library** (see `tests/conftest.py`), so they never touch your own documents.
 
 | Area | Covered |
 |---|---|

@@ -33,6 +33,9 @@ import streamlit as st
 # CONFIG
 # ──────────────────────────────────────────────
 DEFAULT_API_URL = os.getenv("CITEWISE_API_URL", "http://127.0.0.1:8000")
+# Hosted demos lock the API address: an editable URL would let any visitor make
+# the server send requests to an address of their choosing.
+API_URL_LOCKED = os.getenv("CITEWISE_LOCK_API_URL", "").lower() in ("1", "true", "yes")
 # Evidence threshold (%) shown in the UI; replaced by the backend's value.
 THRESHOLD_PCT = 45
 REQUEST_TIMEOUT = 180  # seconds — embedding a long PDF can take a while
@@ -283,7 +286,9 @@ with st.sidebar:
     status_cls = "online" if healthy else "offline"
     status_txt = "Backend online" if healthy else "Backend unreachable"
     st.html(f'<div class="status {status_cls}"><span class="dot"></span>{status_txt}'
-            f'<span class="mono muted">{html.escape(api_url().split("//")[-1])}</span></div>')
+            + ("" if API_URL_LOCKED else
+               f'<span class="mono muted">{html.escape(api_url().split("//")[-1])}</span>')
+            + '</div>')
     if not healthy:
         st.caption("Start the API from the project root:")
         st.code("python -m uvicorn backend.main:app --port 8000", language="bash")
@@ -362,10 +367,11 @@ with st.sidebar:
 
     st.html('<div class="side-section"></div>')
     with st.expander("Settings"):
-        new_url = st.text_input("API base URL", value=st.session_state.api_url)
-        if new_url != st.session_state.api_url:
-            st.session_state.api_url = new_url
-            st.rerun()
+        if not API_URL_LOCKED:
+            new_url = st.text_input("API base URL", value=st.session_state.api_url)
+            if new_url != st.session_state.api_url:
+                st.session_state.api_url = new_url
+                st.rerun()
         if st.button("Clear conversation", use_container_width=True):
             st.session_state.messages = []
             st.rerun()
@@ -391,6 +397,7 @@ prompt = st.chat_input(
     "Ask about cover, costs, dates, terms, differences…" if in_scope
     else "Tick at least one document in the library to ask a question",
     disabled=not in_scope,
+    max_chars=500,  # the API's limit
 )
 if st.session_state.pending:
     prompt, st.session_state.pending = st.session_state.pending, None

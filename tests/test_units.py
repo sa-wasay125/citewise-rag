@@ -322,3 +322,74 @@ def test_figure_already_on_cited_page_needs_no_change():
     ]
     answer = "Emergency dental treatment for sudden pain is covered up to USD 500 [1, p. 2]."
     assert _verify_citations(answer, results) == (answer, 0)
+
+
+def test_bare_page_citation_names_the_document_when_several_were_searched():
+    from backend.answer_engine import _readable_citations
+    docs = [{"label": 1, "filename": "health_insurance_policy.pdf"}]
+    answer = "The grace period is 15 days [p. 3]."
+    assert _readable_citations(answer, docs, name_documents=True) == \
+        "The grace period is 15 days [health_insurance_policy, p. 3]."
+    assert _readable_citations(answer, docs, name_documents=False) == answer
+    assert _readable_citations("15 days [1, p. 3].", docs, name_documents=False) == "15 days [p. 3]."
+
+
+def test_non_english_questions_are_detected():
+    from backend.answer_engine import _looks_non_english
+    assert _looks_non_english("¿Cuál es el periodo de gracia para el pago de la prima?")
+    assert _looks_non_english("Wie lange ist die Wartezeit?")
+    assert not _looks_non_english("What is the grace period?")
+    assert not _looks_non_english("Who is the CEO of Apple?")
+    assert not _looks_non_english("grace period")          # too short to tell
+    assert not _looks_non_english("Summarise the services agreement")
+
+
+def test_document_name_is_not_repeated_and_symbols_are_plain():
+    from backend.answer_engine import _tidy, _normalise
+    docs = [{"label": 1, "filename": "health.pdf"}, {"label": 2, "filename": "services_agreement.pdf"}]
+    assert _tidy("**Document 2 – services_agreement.pdf**", docs) == "**services_agreement**"
+    assert _tidy("services_agreement (Document 2) says", docs) == "services_agreement says"
+    assert _tidy("Document 1: notice", docs) == "health: notice"
+    assert _normalise("a 15‑day period and 50 % credit") == "a 15-day period and 50% credit"
+
+
+def _fake_client(create):
+    from types import SimpleNamespace
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+
+def _reply(text, finish="stop"):
+    from types import SimpleNamespace
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text), finish_reason=finish)])
+
+
+def test_short_rate_limit_waits_for_the_preferred_model(monkeypatch):
+    import time
+    import httpx
+    from groq import RateLimitError
+    import backend.answer_engine as ae
+
+    request = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    limited = RateLimitError("rate limited", body=None,
+                             response=httpx.Response(429, headers={"retry-after": "3"}, request=request))
+    calls, slept = [], []
+
+    def create(model, **_):
+        calls.append(model)
+        if len(calls) == 1:
+            raise limited
+        return _reply("ok [1, p. 2]")
+
+    monkeypatch.setattr(ae, "_client", _fake_client(create))
+    monkeypatch.setattr(time, "sleep", slept.append)
+    assert ae._chat("prompt", max_tokens=10, temperature=0) == ("ok [1, p. 2]", ae.MODELS[0])
+    assert calls == [ae.MODELS[0], ae.MODELS[0]] and slept == [3.5]  # retry-after + margin
+
+
+def test_truncated_answer_is_trimmed_and_marked(monkeypatch):
+    import backend.answer_engine as ae
+    text = "Line one is complete [1, p. 2].\nLine two is complete [1, p. 3].\n| table row that was cut"
+    monkeypatch.setattr(ae, "_client", _fake_client(lambda model, **_: _reply(text, "length")))
+    out, _ = ae._chat("prompt", max_tokens=10, temperature=0)
+    assert "cut" not in out.split("\n\n")[0]
+    assert out.endswith(ae.SHORTENED_NOTE)

@@ -21,7 +21,8 @@ import streamlit as st
 ROOT = Path(__file__).resolve().parent
 API_HOST, API_PORT = "127.0.0.1", 8000
 API_URL = f"http://{API_HOST}:{API_PORT}"
-os.environ.setdefault("CITEWISE_API_URL", API_URL)
+os.environ["CITEWISE_API_URL"] = API_URL
+os.environ["CITEWISE_LOCK_API_URL"] = "1"  # visitors can't repoint the UI
 
 
 def _export_secrets() -> None:
